@@ -175,6 +175,19 @@ public sealed class PosSincronizacionService
 
         var numero = await _consecutivo.ObtenerSiguienteNumeroAsync(
             device.EntidadId, device.SucursalId, DocumentoTipo.FacturaVenta, serie);
+
+        // Las ventas POS llegan con la numeración que asignó el terminal y no consumen el
+        // consecutivo de la entidad, así que este puede quedar por detrás de las facturas ya
+        // emitidas (caso típico: se reinstala la app y su vale local vuelve a 000001). Se
+        // devuelve el mayor entre el consecutivo y el último número realmente usado para no
+        // proponer una numeración que ProcesarCoreAsync rechazaría por duplicada.
+        if (long.TryParse(numero, out var consecutivo))
+        {
+            var ultimoEmitido = await UltimoNumeroEnBloqueAsync(device, serie, 1, long.MaxValue, cancellationToken);
+            if (ultimoEmitido >= consecutivo)
+                return ((ultimoEmitido + 1).ToString().PadLeft(numero.Length, '0'), null);
+        }
+
         return (numero, null);
     }
 
