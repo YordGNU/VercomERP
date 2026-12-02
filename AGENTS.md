@@ -425,3 +425,11 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - Verificacion en vivo (APK 1.4.2 recien instalado con datos limpios, vale local reiniciado): el terminal pidio el siguiente numero, recibio `0007`, facturo `000007` por 300 CUP en la sesion nueva y el cierre de turno quedo `CERRADA` con declarado 800 / sistema 800 / diferencia 0.00 y `asiento_cierre_id` NULL (no se genera asiento cuando no hay diferencia).
 - Nota: el consecutivo de la entidad queda por detras de las facturas POS (las ventas del terminal no lo incrementan); el endpoint lo compensa, pero si el ERP factura por la misma serie conviene revisar ese consumo en una tanda aparte.
 
+## Tanda 2026-12-02 - el consecutivo de la entidad sigue a las ventas POS
+- Cierre del pendiente anterior: una venta POS aceptada en `ProcesarCoreAsync` ahora adelanta `nucleo.consecutivo` con `IConsecutivoService.AsegurarNumeroUsadoAsync` (nuevo, dentro de la misma transaccion SERIALIZABLE del procesamiento). Sin esto, tras la venta POS `000007` el ERP habria emitido `000001` por la misma serie y chocado con `UQ__factura___`.
+- `ConsecutivoService`: se extrajo `ObtenerConBloqueoAsync` (mismo `SELECT ... WITH (UPDLOCK, ROWLOCK)` que ya usaba la numeracion normal) para compartirlo entre el calculo del siguiente numero y el ajuste; el comportamiento previo no cambia.
+- Verificacion en vivo por API sobre una sesion abierta del terminal: `POST .../ventas` (`TEST-CONSEC-8`, `numeroFactura 000008`) + `POST .../procesar` -> factura `000008` EMITIDA por 100 CUP, existencia P-004 88 -> 87 y `nucleo.consecutivo` `FACTURA_VENTA|A` = 8. El ERP ya emitiria `000009`.
+- Cierre del turno desde el APK (declarando 600, aunque su arqueo local no conocia la venta hecha por API): `CERRADA` con sistema 600 = fondo 500 + 100 de ventas, diferencia 0.00. La app acepto el `200` y quedo en `CAJA CERRADA`.
+- Observacion de UI para futuras pruebas: con el carrito recogido (peek del `BottomSheetScaffold`), un toque sobre "VER TICKET" no expande la hoja; hay que arrastrar. Pendiente revisar si el `onClick` del `CartSummaryBar` llega a ejecutarse en el terminal.
+
+

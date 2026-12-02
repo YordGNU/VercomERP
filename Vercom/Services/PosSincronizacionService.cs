@@ -374,6 +374,12 @@ public sealed class PosSincronizacionService
         if (numeroExistente)
             return (null, "Ya existe una factura con esa numeración (serie y número) en la entidad y sucursal de la venta.", false);
 
+        // La venta llega con la numeración del terminal y no consume el consecutivo de la
+        // entidad: se adelanta para que la facturación del ERP no reutilice ese número.
+        if (long.TryParse(data.NumeroFactura, out var numeroVenta))
+            await _consecutivo.AsegurarNumeroUsadoAsync(
+                data.EntidadId, data.SucursalId, DocumentoTipo.FacturaVenta, data.Serie, numeroVenta);
+
         // IgnoreQueryFilters: el query filter global (vía caja → entidad) depende del HttpContext;
         // en el scope del worker no existe y vaciaría la sesión. La pertenencia a la caja/entidad
         // ya se valida explícitamente por ids aquí abajo (data.CajaId, data.EntidadId).
