@@ -28,8 +28,16 @@ public sealed class PosCatalogoService
             query = query.Where(x => x.FamiliaId == familiaId.Value);
         if (!string.IsNullOrWhiteSpace(search))
             query = query.Where(x => x.Codigo.Contains(search) || (x.CodigoBarras != null && x.CodigoBarras.Contains(search)) || x.Nombre.Contains(search));
+        // El stock vive en inventario.existencia: una venta o un movimiento desde otro
+        // terminal solo toca existencia.actualizado_en, nunca producto.actualizado_en.
+        // Filtrar únicamente por producto.actualizado_en dejaba fuera esos cambios y las
+        // demás cajas del almacén seguían vendiendo con la existencia vieja.
         if (updatedSince.HasValue)
-            query = query.Where(x => x.ActualizadoEn > updatedSince.Value);
+        {
+            var since = updatedSince.Value;
+            query = query.Where(x => x.ActualizadoEn > since
+                || x.Existencia.Any(s => s.AlmacenId == almacenId && s.ActualizadoEn > since));
+        }
 
         var items = await query.OrderBy(x => x.Nombre).Select(x => new PosProductoDto
         {
