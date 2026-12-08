@@ -73,5 +73,47 @@ public static class PosApiSeed
             }
             await context.SaveChangesAsync();
         }
+
+        // El snapshot RBAC del POS (/api/pos/seguridad/rbac) solo lista usuarios con
+        // algun rol POS_*. El usuario maestro tiene rol MASTER, no aparecia en el
+        // snapshot y el terminal no recibia permisos como cerrar_caja, con lo que el
+        // cierre de turno quedaba bloqueado. Se le asigna POS_ADMIN una sola vez si
+        // todavia no tiene ningun rol POS.
+        var rolPosAdmin = await context.Rols.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(r => r.Codigo == "POS_ADMIN");
+        var rolMaster = await context.Rols.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(r => r.Codigo == "MASTER");
+        var usuarioMaster = await context.Usuarios.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(u => u.NombreUsuario == "master" && u.Activo);
+        if (rolPosAdmin is null || rolMaster is null || usuarioMaster is null) return;
+
+        var esMaster = await context.UsuarioRols.IgnoreQueryFilters()
+            .AnyAsync(ur => ur.UsuarioId == usuarioMaster.Id && ur.RolId == rolMaster.Id);
+        if (!esMaster) return;
+
+        var posRolIds = await context.Rols.IgnoreQueryFilters()
+            .Where(r => r.Codigo.StartsWith("POS_"))
+            .Select(r => r.Id)
+            .ToListAsync();
+        var tieneRolPos = await context.UsuarioRols.IgnoreQueryFilters()
+            .AnyAsync(ur => ur.UsuarioId == usuarioMaster.Id && posRolIds.Contains(ur.RolId));
+        if (tieneRolPos) return;
+
+        var sucursalId = usuarioMaster.SucursalId
+            ?? await context.Sucursals.IgnoreQueryFilters()
+                .Where(s => s.EntidadId == usuarioMaster.EntidadId && s.Activo)
+                .OrderBy(s => s.Codigo)
+                .Select(s => (Guid?)s.Id)
+                .FirstOrDefaultAsync();
+        if (sucursalId is null) return;
+
+        context.UsuarioRols.Add(new UsuarioRol
+        {
+            UsuarioId = usuarioMaster.Id,
+            RolId = rolPosAdmin.Id,
+            SucursalId = sucursalId.Value,
+            AsignadoEn = DateTimeOffset.UtcNow
+        });
+        await context.SaveChangesAsync();
     }
 }
