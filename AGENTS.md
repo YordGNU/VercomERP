@@ -462,3 +462,8 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - Build local con Docker Desktop: `docker build --no-cache -t vercom-erp:2.0.1 .` en `Vercom/`. El build con cache fallo con `NETSDK1064: Microsoft.CodeAnalysis.Analyzers 3.11.0 not found`; `--no-cache` lo resolvio.
 - Sin gzip en Windows: `docker save -o` del tar (209 MB) + `scp` + `docker load -i` en la VM.
 - El APK 1.5 sigue instalado y validado contra el servidor (venta + cierre del 2026-12-04); falta la prueba de humo del terminal contra 2.0.1 porque el USB se desconecto.
+
+### Prueba de humo del terminal contra 2.0.1 (2026-12-08)
+- Login `master` -> la app abre turno automatico con fondo 5000; venta 1 x P-004 (100 CUP) -> vale `POS-01-000004` -> factura `000004` EMITIDA, asiento 3 CONTABILIZADO 100/100, existencia P-004 98 -> 97 y consecutivo 4.
+- Cierre declarando 5100 (fondo 5000 + venta 100) -> sesion `CB11BBAB-B4E3-4EB7-9160-CBE9F39D3971` `CERRADA` con sistema 5100, declarado 5100 y `diferencia_arqueo` 0.00; la app quedo en "CAJA CERRADA".
+- Observacion de UI (no afecta datos): el resumen del perfil mostro `$0.00 / 0 ventas` justo despues de la venta (el arqueo si mostro `$100.00`/`$5100.00`) y la cabecera del arqueo mostro una fecha de apertura vieja ("04/12/2026 14:59"). Revisar el refresco del resumen y la fecha local de la sesion en la app.
