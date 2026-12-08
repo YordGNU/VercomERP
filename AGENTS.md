@@ -453,3 +453,12 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - El telefono necesito estar en la misma red que la VM (`AP-LUIS`, 172.148.54.66); con `TIERRA_PROMETIDA` no habia ruta.
 - **RBAC**: `GET /api/pos/seguridad/rbac` solo lista usuarios con rol `POS_*`; `master` tenia solo `MASTER`, el snapshot llegaba con `usuarios=0` y el cierre quedaba bloqueado en la app (ni siquiera salia la peticion). Se asigno `POS_ADMIN` (1004) a `master` en `nucleo.usuario_rol` de la VM (sucursal MATRIZ); tras `SINCRONIZAR AHORA` el perfil muestra "ADMINISTRADOR POS" y el cierre funciona. El seed (`seed-docker.sql`) deja a master solo con `MASTER`, asi que en un despliegue nuevo hay que repetir el INSERT (idempotente en `%TEMP%\opencode\vmdeploy\fix-rol-master.sql`).
 - Pendiente de producto: evaluar si el snapshot RBAC deberia incluir usuarios con rol `MASTER` o si `PosApiSeed`/`seed-docker.sql` deberia dar `POS_ADMIN` a master, para no depender de un ajuste manual en cada despliegue.
+
+## Tanda 2026-12-08 - POS_ADMIN en el seed y despliegue 2.0.1
+
+- La VM no respondia: el LXC `vercomerp` (105) estaba **detenido**. El host Proxmox es `172.148.54.77` (tambien `192.168.5.10`) y acepta la misma clave `~/.ssh/vercom_vm`; `pct start 105` lo levanta y conserva la IP `172.148.54.36` (comprobar con `pct status 105`).
+- `PosApiSeed.Initialize` ahora asigna `POS_ADMIN` al usuario `master` si tiene rol `MASTER` y ningun rol `POS_*` (sucursal del usuario o la primera activa de la entidad). Sin esto el snapshot RBAC llegaba con 0 usuarios y el terminal no podia cerrar caja. Prueba nueva `PosRbacSeedTests.MasterRecibePosAdminCuandoSoloTieneRolMaster`; suite del servidor 127/127.
+- Imagen `vercom-erp:2.0.1` desplegada (`.env` `APP_VERSION=2.0.1`, `docker compose ... up -d --no-deps vercom-app`; el servicio se llama `vercom-app`, no `app`). Verificado: al borrar la fila `usuario_rol` de master+POS_ADMIN y reiniciar el contenedor, el seed la recrea y `GET /api/pos/seguridad/rbac` devuelve 1 usuario.
+- Build local con Docker Desktop: `docker build --no-cache -t vercom-erp:2.0.1 .` en `Vercom/`. El build con cache fallo con `NETSDK1064: Microsoft.CodeAnalysis.Analyzers 3.11.0 not found`; `--no-cache` lo resolvio.
+- Sin gzip en Windows: `docker save -o` del tar (209 MB) + `scp` + `docker load -i` en la VM.
+- El APK 1.5 sigue instalado y validado contra el servidor (venta + cierre del 2026-12-04); falta la prueba de humo del terminal contra 2.0.1 porque el USB se desconecto.
