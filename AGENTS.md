@@ -477,3 +477,9 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - **Validacion entre cajas** (`%TEMP%\opencode\vmdeploy\otra-caja.ps1`): se creo el terminal de prueba **POS-02** `56C16BE0-BFD9-47ED-BAA5-08368FFB2259` con caja `1A58673B-0000-0000-0000-000000000002` en el mismo almacen (`%TEMP%\opencode\vmdeploy\seed-pos02.sql`). Venta de 1 x P-004 en POS-02 -> `updatedSince` previo devuelve 0 productos, posterior devuelve P-004 con stock 96; `inventario.existencia.actualizado_en` avanzo y `producto.actualizado_en` no.
 - El terminal (APK 1.7) recibio la segunda venta de POS-02 (stock 95) por el sondeo de 45 s, sin sincronizacion manual: peticion `updatedSince=2026-12-08T14:42:27Z` a las 14:44:02Z con respuesta de 288 bytes.
 - POS-02 queda en la VM como terminal de pruebas (ACTIVO, sin hardware asociado); no se borro porque sus ventas ya figuran en `integracion.venta_pos`.
+
+### Continuacion 2026-12-09 - LXC detenido otra vez
+
+- El LXC `vercomerp` (105) aparecio otra vez **detenido** (segunda vez en la semana): `pct start 105` desde `172.148.54.77` lo levanta y el stack vuelve `healthy` sin tocar nada mas. Conviene revisar por que el host lo apaga (arranque del host, tarea programada o memoria) antes de darlo por estable.
+- El turno de prueba de POS-02 (`46E10934`, fondo 0 y dos ventas de 100) quedo cerrado por API: `CERRADA` con sistema 200, declarado 200 y diferencia 0.
+- Sin cambios de servidor en esta tanda: la imagen sigue siendo `vercom-erp:2.0.2`.
