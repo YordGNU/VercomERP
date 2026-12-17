@@ -2,28 +2,26 @@
 
 ## Avance funcional estimado
 
-**Estimación al 2026-11-03: 67% funcional.** Es una evaluación de requisitos y flujos implementados, no la cobertura de pruebas. Se ponderan los requisitos RF-40 a RF-43 del plan (80% del total) y los flujos complementarios del módulo (20%); el resultado se redondea al entero más cercano.
+**Estimación al 2026-12-17: 84% funcional.** Es una evaluación de requisitos y flujos implementados, no la cobertura de pruebas. Se ponderan los requisitos RF-40 a RF-43 del plan (80% del total) y los flujos complementarios del módulo (20%).
 
 | Área evaluada | Peso | Cumplimiento | Evidencia y límite principal |
 |---|---:|---:|---|
-| RF-40: fichas de costo | 20% | 70% | Versionado y aprobación están implementados. Los componentes MP/MO/GIF se capturan manualmente; no se calculan integralmente desde BOM, nómina, tarifas y actividad fabril. |
-| RF-41: BOM y órdenes | 25% | 78% | BOM versionada, aprobación de receta por activación, orden con explosión de consumos, inicio y ajuste real de materiales. Falta cerrar cancelación/reversión operativa y la validación con datos reales. |
-| RF-42: integración contable | 25% | 55% | Consumo y entrada de producto terminado usan movimientos contabilizados y se registra la transferencia de conversión a WIP. MO/GIF exige parámetros por entidad (`CTA_MANO_OBRA_PRODUCCION`, `CTA_GIF_PRODUCCION`); el flujo no valida la política contable real de cada entidad y no se probó completo con fixtures SQL de Producción. |
-| RF-43: desviaciones | 15% | 72% | Se registran desviaciones de MP/MO/GIF al finalizar. Falta probar reconciliación financiera completa y validar cómo se distribuye el costo de conversión contra valores reales, ya que hoy se aplica desde la ficha estándar. |
-| Flujos complementarios (planes, mermas, mantenimiento) | 15% | 62% | Hay aprobación de planes, sugerencia por stock, merma con movimiento/asiento y ejecución de mantenimiento. El plan sugerido no crea órdenes automáticamente; mantenimiento no genera asiento de su costo, y esos flujos no tienen pruebas de integración dedicadas. |
+| RF-40: fichas de costo | 20% | 85% | Versionado, aprobación y generación desde BOM están implementados. Los importes deben validarse contra datos operativos reales. |
+| RF-41: BOM y órdenes | 25% | 92% | 15 pruebas SQL validan ciclo de consumo, cierre, stock, reversión, cancelación y generación parcial desde plan. Falta ejecutar la misma reconciliación en entornos adicionales. |
+| RF-42: integración contable | 25% | 78% | Los ciclos integrales SQL verifican asientos cuadrados, WIP y reversión. Falta certificar parámetros contables de todas las entidades y escenarios fiscales especiales. |
+| RF-43: desviaciones | 15% | 82% | Las pruebas SQL verifican desviaciones MP/MO/GIF y su reversión. Falta reconciliación contable periódica con datos operativos reales. |
+| Flujos complementarios (planes, mermas, mantenimiento) | 15% | 82% | Hay planes con renglones, generación de órdenes, mermas, mantenimiento contabilizado y pruebas de integración. Falta probar costos de mantenimiento en la entidad real y merma vinculada a una OP en todos los escenarios. |
 
-La ponderación equivale a: $20\%\times70\% + 25\%\times78\% + 25\%\times55\% + 15\%\times72\% + 15\%\times62\% = 67.35\%$, redondeado a **67%**. Es una estimación revisable basada en alcance funcional visible, no una certificación de cumplimiento MFP.
+La ponderación equivale a: $20\%\times85\% + 25\%\times92\% + 25\%\times78\% + 15\%\times82\% + 15\%\times82\% = 84.1\%$, redondeado a **84%**. Es una estimación revisable, no una certificación MFP.
 
 ### Pendientes para acercarse al 100%
 
-- Probar en SQL Server el ciclo íntegro de una orden, con existencias iniciales, movimientos, asientos y reversión al fallar una etapa.
-- Configurar y validar subcuentas imputables de conversión y comprobar que el asiento coincide con la política contable aprobada.
-- Vincular el cálculo de costos estándar a fuentes de MP, nómina y GIF, en vez de depender solo de importes capturados en la ficha.
-- Cerrar la gestión del ciclo de órdenes (cancelación segura/reversión) y comprobar el comportamiento de planes ejecutados parcialmente.
-- Definir y probar la política contable del costo de mantenimiento y el tratamiento de mermas vinculadas a una OP.
-- Añadir tests de integración propios de Producción y pruebas de autorización/model binding de sus controladores.
+- Ejecutar validación contable periódica por entidad con balances, asientos de conversión y reversión.
+- Certificar en ambiente real las subcuentas de MO/GIF y mantenimiento.
+- Reconciliar costos reales de MP, MO y GIF contra nómina y movimiento de materias primas.
+- Mantener y ampliar las pruebas SQL de producción, merma, mantenimiento y generación parcial desde plan.
 
-**Cobertura automatizada medida, métrica separada:** 13,19% de líneas en `ProductionService.cs` (89/675); 9,75% (89/913) sumando el servicio y controladores principales de Producción. La suite completa tiene 73/73 tests aprobados, pero la mayoría de los tests existentes cubren otros módulos. La cobertura no se usa como sustituto del porcentaje funcional anterior.
+**Cobertura automatizada medida, métrica separada:** `ProductionService.cs` 13,19% de líneas (89/675); servicio y controladores principales de Producción 9,75% (89/913). La suite completa actual contiene 126 pruebas aprobadas; dentro de ella existen 15 pruebas de integración de Producción. Las transacciones contables reales siguen requiriendo SQL Server.
 
 ## Ejecutar pruebas
 
@@ -57,7 +55,7 @@ dotnet test Vercom.Tests/Vercom.Tests.csproj
 
 No guardes credenciales de prueba en el repositorio. Los tests de integración hacen rollback de sus transacciones, pero usan una base con el esquema y datos semilla requeridos por los fixtures. Ejecútalos contra una base dedicada de pruebas, no contra producción.
 
-La CI ejecuta `dotnet test` sin SQL Server; por ello ejecuta las pruebas unitarias y muestra como omitidas las pruebas `DbFact` que necesitan el motor. La ejecución local verificada en esta sesión fue 73/73 con SQL Server configurado.
+La CI ejecuta `dotnet test` sin SQL Server; por ello ejecuta las pruebas unitarias y muestra como omitidas las pruebas `DbFact` que necesitan el motor. La ejecución local verificada en esta sesión fue 126/126 pruebas aprobadas en Release.
 
 ## Preparación contable de Producción
 
@@ -84,8 +82,7 @@ Las pruebas unitarias no verifican que estos parámetros existan en una entidad 
 
 ## Alcance no cubierto por tests automatizados
 
-- La contabilización transaccional completa y el aislamiento entre entidades requieren SQL Server.
-- Las subcuentas de mano de obra/GIF deben configurarse por entidad; el repositorio no puede inferir la política contable particular.
-- El costo de mantenimiento se registra operativamente, pero el esquema actual no define una cuenta contable para contabilizarlo.
-- El porcentaje funcional es una estimación ponderada; revisarla cuando se cierren o cambien los requisitos y después de validar los flujos con el usuario contable/operativo.
-- Las cifras de cobertura son línea base; ampliar tests de flujos de Producción contra SQL Server antes de afirmar completamiento o certificar cobertura de requisitos.
+- El costo de mantenimiento ya genera asiento al ejecutarse contra `CTA_MANTENIMIENTO`; queda pendiente validar su cuadre en datos reales por entidad.
+- La contabilización end-to-end de las órdenes de producción y el aislamiento entre entidades requieren SQL Server.
+- Las subcuentas de mano de obra/GIF deben configurarse por entidad y validarse contra la política contable aprobada.
+- Las cifras de cobertura son línea base; la ejecución SQL dedicada debe ampliar los tests de flujo de Producción antes de certificar 100%.

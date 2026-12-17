@@ -394,6 +394,7 @@ public class PosVentaE2ETests
 
         var sesion = await PosFixture.CrearSesionAsync(db);
         var ctx = await PosVentaFixture.PrepararAsync(db, sesion);
+        await ReservarRangoAsync(db, sesion, ctx.Serie, desde: 600, hasta: 800);
         var servicio = CrearServicio(db);
 
         // Dos ventas distintas (claves idempotentes distintas) con la misma serie y número.

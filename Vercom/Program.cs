@@ -18,6 +18,12 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient("BccExchangeRates", client =>
+{
+    client.BaseAddress = new Uri("https://api.bc.gob.cu/");
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("VERCOMERP/1.0");
+});
 builder.Services.AddScoped<IEntidadProvider, HttpContextEntidadProvider>();
 builder.Services.AddSingleton<IEntidadDisplayService, EntidadDisplayService>();
 builder.Services.AddScoped<AuditInterceptor>();
@@ -52,6 +58,7 @@ builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 builder.Services.AddScoped<IExportService, ExportService>();
 builder.Services.AddScoped<IImportacionService, ImportacionService>();
+builder.Services.AddScoped<IExchangeRateService, ExchangeRateService>();
 
 // Servicios POS (JWT / API móvil)
 builder.Services.AddScoped<PosAuthService>();

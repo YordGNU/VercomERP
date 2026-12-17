@@ -115,23 +115,88 @@ public class PosTerminalWebTests
     }
 
     [DbFact(RequiereDatosBase = true)]
-    public async Task LaNumeracionDelTerminalEsConsecutivaParaLaSerie()
+    public async Task LaNumeracionDelTerminalEsConsecutivaDentroDelBloque()
     {
         await using var db = TestDb.Create();
         await using var tx = await db.Database.BeginTransactionAsync();
 
         var sesion = await PosFixture.CrearSesionAsync(db);
+        var serie = "B" + Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
         var sync = CrearSync(db, new TestEntidadProvider(sesion.EntidadId, TestDb.UsuarioIdSeed, isMaster: true));
 
-        var primero = await sync.SiguienteNumeroAsync(sesion.DispositivoPosId, "A", CancellationToken.None);
-        var segundo = await sync.SiguienteNumeroAsync(sesion.DispositivoPosId, "A", CancellationToken.None);
+        // P0.2: sin bloque no hay numeración (antes caía al consecutivo de la entidad).
+        var sinBloque = await sync.SiguienteNumeroAsync(sesion.DispositivoPosId, serie, CancellationToken.None);
+        Assert.Null(sinBloque.Numero);
+        Assert.Contains("bloque", sinBloque.Error, StringComparison.OrdinalIgnoreCase);
 
+        var bloque = await sync.SolicitarRangoAsync(sesion.DispositivoPosId, serie, 50, CancellationToken.None);
+        Assert.Null(bloque.Error);
+        Assert.NotNull(bloque.Result);
+        Assert.Equal(50, bloque.Result!.NumeroHasta - bloque.Result.NumeroDesde + 1);
+
+        var primero = await sync.SiguienteNumeroAsync(sesion.DispositivoPosId, serie, CancellationToken.None);
+        // Consultar no consume el número: sigue disponible hasta que se facture.
+        var otraVez = await sync.SiguienteNumeroAsync(sesion.DispositivoPosId, serie, CancellationToken.None);
         Assert.Null(primero.Error);
-        Assert.Null(segundo.Error);
-        Assert.False(string.IsNullOrWhiteSpace(primero.Numero));
+        Assert.Equal(primero.Numero, otraVez.Numero);
         Assert.True(long.TryParse(primero.Numero, out var numero1));
+
+        // La factura con ese número sí lo consume: la siguiente consulta avanza uno.
+        var device = await db.DispositivoPos.IgnoreQueryFilters().AsNoTracking()
+            .FirstAsync(d => d.Id == sesion.DispositivoPosId);
+        var cliente = await db.Clientes.IgnoreQueryFilters().OrderBy(c => c.Id).FirstAsync();
+        db.FacturaVenta.Add(FacturaDePrueba(sesion, device, cliente, serie, primero.Numero!));
+        await db.SaveChangesAsync();
+
+        var segundo = await sync.SiguienteNumeroAsync(sesion.DispositivoPosId, serie, CancellationToken.None);
+        Assert.Null(segundo.Error);
         Assert.True(long.TryParse(segundo.Numero, out var numero2));
         Assert.Equal(numero1 + 1, numero2);
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task LosBloquesDeDosTerminalesNoSeSolapanYElConsecutivoQuedaPorDelante()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db);
+        var device = await db.DispositivoPos.IgnoreQueryFilters().AsNoTracking()
+            .FirstAsync(d => d.Id == sesion.DispositivoPosId);
+        var serie = "C" + Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        var sync = CrearSync(db, new TestEntidadProvider(sesion.EntidadId, TestDb.UsuarioIdSeed, isMaster: true));
+
+        var primero = await sync.SolicitarRangoAsync(sesion.DispositivoPosId, serie, 20, CancellationToken.None);
+        Assert.Null(primero.Error);
+
+        // Segundo terminal de la misma caja: su bloque empieza donde acaba el primero.
+        var segundoDispositivo = new DispositivoPo
+        {
+            Id = Guid.NewGuid(),
+            EntidadId = device.EntidadId,
+            SucursalId = device.SucursalId,
+            AlmacenId = device.AlmacenId,
+            CajaId = device.CajaId,
+            Codigo = "FIXTURE-POS-2",
+            Nombre = "Dispositivo de prueba 2",
+            Estado = "ACTIVO",
+            CreadoEn = DateTimeOffset.UtcNow
+        };
+        db.DispositivoPos.Add(segundoDispositivo);
+        await db.SaveChangesAsync();
+
+        var segundo = await sync.SolicitarRangoAsync(segundoDispositivo.Id, serie, 20, CancellationToken.None);
+        Assert.Null(segundo.Error);
+        Assert.True(segundo.Result!.NumeroDesde > primero.Result!.NumeroHasta);
+
+        // El ERP no puede emitir números dentro del bloque reservado.
+        var consecutivo = await db.Consecutivos.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.EntidadId == device.EntidadId && c.Serie == serie
+                        && c.TipoDocumento == DocumentoTipo.FacturaVenta)
+            .MaxAsync(c => (long?)c.UltimoNumero) ?? 0;
+        Assert.True(consecutivo >= segundo.Result.NumeroHasta);
 
         await tx.RollbackAsync();
     }
@@ -205,7 +270,8 @@ public class PosTerminalWebTests
         Assert.Equal("0003", siguiente.Numero);
 
         var bloque = await db.PosRangoNumeracions.IgnoreQueryFilters().FirstAsync(r => r.DispositivoPosId == sesion.DispositivoPosId);
-        bloque.NumeroSiguienteLocal = 1000;
+        // P0.2: numero_siguiente_local es "el siguiente a usar" (no el último usado).
+        bloque.NumeroSiguienteLocal = 1001;
         await db.SaveChangesAsync();
 
         var agotado = await sync.SiguienteNumeroAsync(sesion.DispositivoPosId, serie, CancellationToken.None);

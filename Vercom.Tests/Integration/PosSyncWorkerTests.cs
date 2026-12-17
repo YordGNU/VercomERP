@@ -37,7 +37,7 @@ public class PosSyncWorkerTests
 
         // Dos ventas distintas (claves idempotentes distintas) con la misma serie y número: la
         // primera del lote factura; la segunda choca contra el índice único y queda en ERROR.
-        var numeroDuplicado = "T" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant();
+        var numeroDuplicado = ctx.NumeroFactura;
         var buena = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m, numeroFactura: numeroDuplicado);
         var venenosa = PosVentaFixture.Request(sesion, ctx, cantidad: 1m, precioUnitario: 100m, numeroFactura: numeroDuplicado);
 

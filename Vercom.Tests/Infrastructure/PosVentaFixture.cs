@@ -84,10 +84,27 @@ public static class PosVentaFixture
                 .FirstOrDefaultAsync()
             ?? TipoMovimientoVentaACliente;
 
-        // Serie/número fuera de los rangos reales (POS/A/ERP) para no chocar con el
-        // índice único (entidad, sucursal, serie, número).
+        // P0.2: el servidor exige que la numeración caiga dentro de un bloque del
+        // dispositivo. La serie TST no se usa en producción y cada test reserva su propio
+        // bloque numérico, así que no choca con el índice único (entidad, sucursal, serie,
+        // número) ni con los rangos reales POS/A/ERP.
         var serie = "TST";
-        var numero = "T" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant();
+        var numeroDesde = Random.Shared.NextInt64(100_000_000, 900_000_000);
+        var numero = numeroDesde.ToString();
+
+        db.PosRangoNumeracions.Add(new PosRangoNumeracion
+        {
+            Id = Guid.NewGuid(),
+            DispositivoPosId = sesion.DispositivoPosId,
+            TipoDocumento = "FACTURA_VENTA",
+            Serie = serie,
+            NumeroDesde = numeroDesde,
+            NumeroHasta = numeroDesde + 999,
+            NumeroSiguienteLocal = numeroDesde,
+            AsignadoEn = DateTimeOffset.UtcNow,
+            Agotado = false
+        });
+        await db.SaveChangesAsync();
 
         return new ContextoVenta(
             sesion.EntidadId,

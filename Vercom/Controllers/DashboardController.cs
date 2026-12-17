@@ -14,13 +14,15 @@ public class DashboardController : Controller
     private readonly IIntelligenceService _intelligenceService;
     private readonly IAdminService _adminService;
     private readonly IEntidadProvider _entidadProvider;
+    private readonly IExchangeRateService _exchangeRateService;
     private readonly IMemoryCache _cache;
 
-    public DashboardController(IIntelligenceService intelligenceService, IAdminService adminService, IEntidadProvider entidadProvider, IMemoryCache cache)
+    public DashboardController(IIntelligenceService intelligenceService, IAdminService adminService, IEntidadProvider entidadProvider, IExchangeRateService exchangeRateService, IMemoryCache cache)
     {
         _intelligenceService = intelligenceService;
         _adminService = adminService;
         _entidadProvider = entidadProvider;
+        _exchangeRateService = exchangeRateService;
         _cache = cache;
     }
 
@@ -33,6 +35,11 @@ public class DashboardController : Controller
                 entry.AbsoluteExpirationRelativeToNow = CacheTtl;
                 return _adminService.GetMasterDashboardStatsAsync();
             });
+            var tasaCambio = await _exchangeRateService.GetCubaFloatingRatesAsync();
+            if (masterVm is not null)
+            {
+                masterVm.TasaCambio = tasaCambio;
+            }
             return View("Master", masterVm);
         }
 
@@ -50,6 +57,11 @@ public class DashboardController : Controller
             entry.AbsoluteExpirationRelativeToNow = CacheTtl;
             return _intelligenceService.GetDashboardContextAsync(entidadId, rangoNorm);
         });
+        var tasaCambioEntidad = await _exchangeRateService.GetCubaFloatingRatesAsync();
+        if (vm is not null)
+        {
+            vm.TasaCambio = tasaCambioEntidad;
+        }
         return View(vm);
     }
 

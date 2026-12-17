@@ -320,3 +320,27 @@ public sealed class PosCatalogoProductoDto
     public string unidad { get; init; } = string.Empty;
     public decimal existencias { get; init; }
 }
+
+/// <summary>
+/// Petición de bloque de numeración para un terminal. El bloque se toma por encima de
+/// lo ya facturado y de lo ya reservado, y adelanta el consecutivo de la entidad para
+/// que el ERP no emita números dentro del bloque del POS.
+/// </summary>
+public sealed class SolicitarRangoNumeracionRequest
+{
+    public Guid DispositivoPosId { get; init; }
+    public string? Serie { get; init; }
+    public int? Cantidad { get; init; }
+}
+
+public sealed class PosRangoNumeracionDto
+{
+    public Guid Id { get; init; }
+    public string Serie { get; init; } = string.Empty;
+    public long NumeroDesde { get; init; }
+    public long NumeroHasta { get; init; }
+    public long SiguienteNumero { get; init; }
+    public long Disponibles { get; init; }
+    public bool Agotado { get; init; }
+    public DateTimeOffset AsignadoEn { get; init; }
+}

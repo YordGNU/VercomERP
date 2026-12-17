@@ -52,6 +52,23 @@ public sealed class PosSincronizacionController : ControllerBase
         return Ok(new { numeroFactura = result.Numero, serie });
     }
 
+    [HttpGet("rangos")]
+    public async Task<ActionResult> Rangos([FromQuery] Guid dispositivoPosId, [FromQuery] string serie = "A", CancellationToken cancellationToken = default)
+    {
+        var result = await _service.ObtenerRangosAsync(dispositivoPosId, serie, cancellationToken);
+        if (result.Error is not null) return BadRequest(new { message = result.Error });
+        return Ok(result.Result);
+    }
+
+    [HttpPost("rangos/solicitar")]
+    public async Task<ActionResult<PosRangoNumeracionDto>> SolicitarRango([FromBody] SolicitarRangoNumeracionRequest request, CancellationToken cancellationToken = default)
+    {
+        if (request.DispositivoPosId == Guid.Empty) return BadRequest(new { message = "dispositivoPosId es obligatorio." });
+        var result = await _service.SolicitarRangoAsync(request.DispositivoPosId, request.Serie, request.Cantidad, cancellationToken);
+        if (result.Error is not null) return BadRequest(new { message = result.Error });
+        return Ok(result.Result);
+    }
+
     [HttpPost("ventas")]
     public async Task<ActionResult<VentaPosPendienteDto>> Recibir([FromBody] RecibirVentaPosRequest request, CancellationToken cancellationToken = default)
     {

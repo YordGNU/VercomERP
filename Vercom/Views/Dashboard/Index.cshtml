@@ -84,6 +84,20 @@
                             <div class="fw-bold @(Model.PosPendientesSync > 0 ? "text-warning" : "text-secondary") fs-16">@Model.PosPendientesSync</div>
                         </div>
                     </div>
+                    <div class="col">
+                        <div class="p-2 px-3 rounded @(Model.TasaCambio?.IsAvailable == true ? "bg-danger-subtle" : "bg-secondary-subtle") h-100">
+                            <div class="text-muted small">USD flotante BCC</div>
+                            @if (Model.TasaCambio?.IsAvailable == true)
+                            {
+                                <div class="fw-bold text-danger fs-16">@Model.TasaCambio.UsdCup?.ToString("N2") CUP</div>
+                                <div class="text-muted" style="font-size: 0.68rem;">por 1 USD · @Model.TasaCambio.EffectiveDate?.ToString("dd/MM/yyyy")</div>
+                            }
+                            else
+                            {
+                                <div class="fw-bold text-secondary fs-16">No disponible</div>
+                            }
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

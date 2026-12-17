@@ -468,13 +468,13 @@ IF NOT EXISTS (SELECT 1 FROM nucleo.parametro_sistema WHERE entidad_id = @Entida
     INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'META_VENTAS_MENSUAL', '100000.00', 'NUMERIC', 'Meta mensual de ventas', CAST(GETDATE() AS DATE));
 
 IF NOT EXISTS (SELECT 1 FROM nucleo.parametro_sistema WHERE entidad_id = @EntidadId AND codigo = 'CTA_MANTENIMIENTO')
-    INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'CTA_MANTENIMIENTO', '822.0000', 'STRING', 'Cuenta de gasto de mantenimiento', CAST(GETDATE() AS DATE));
+    INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'CTA_MANTENIMIENTO', '51102', 'STRING', 'Servicios de mantenimiento', CAST(GETDATE() AS DATE));
 
 IF NOT EXISTS (SELECT 1 FROM nucleo.parametro_sistema WHERE entidad_id = @EntidadId AND codigo = 'CTA_MANO_OBRA_PRODUCCION')
-    INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'CTA_MANO_OBRA_PRODUCCION', '810.0000', 'STRING', 'Subcuenta imputable de mano de obra en produccion', CAST(GETDATE() AS DATE));
+    INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'CTA_MANO_OBRA_PRODUCCION', '61101', 'STRING', 'Sueldos directos de produccion', CAST(GETDATE() AS DATE));
 
 IF NOT EXISTS (SELECT 1 FROM nucleo.parametro_sistema WHERE entidad_id = @EntidadId AND codigo = 'CTA_GIF_PRODUCCION')
-    INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'CTA_GIF_PRODUCCION', '810.0000', 'STRING', 'Subcuenta imputable de gastos indirectos en produccion', CAST(GETDATE() AS DATE));
+    INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'CTA_GIF_PRODUCCION', '61201', 'STRING', 'GIF: energia electrica de produccion', CAST(GETDATE() AS DATE));
 
 IF NOT EXISTS (SELECT 1 FROM nucleo.parametro_sistema WHERE entidad_id = @EntidadId AND codigo = 'COSTO_MO_POR_UNIDAD')
     INSERT INTO nucleo.parametro_sistema (entidad_id, codigo, valor, tipo_dato, descripcion, vigente_desde) VALUES (@EntidadId, 'COSTO_MO_POR_UNIDAD', '25.00', 'NUMERIC', 'Mano de obra estandar por unidad de producto terminado', CAST(GETDATE() AS DATE));

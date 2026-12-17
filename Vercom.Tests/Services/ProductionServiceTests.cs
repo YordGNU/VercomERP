@@ -317,12 +317,88 @@ public sealed class ProductionServiceTests
         Assert.False(result.Succeeded);
         Assert.Contains("causa", result.Message);
     }
+
+    [Fact]
+    public async Task CancelPlannedOrderAsync_CancelsOrderWithoutMovements()
+    {
+        using var fixture = new ProductionServiceFixture();
+        await fixture.SeedProductsAsync();
+        var order = new OrdenProduccion
+        {
+            Id = Guid.NewGuid(),
+            EntidadId = fixture.EntityId,
+            NumeroOrden = "OP-TEST",
+            ProductoTerminadoId = fixture.FinishedProductId,
+            ListaMaterialesId = Guid.NewGuid(),
+            AlmacenInsumosId = Guid.NewGuid(),
+            AlmacenProductoId = Guid.NewGuid(),
+            CantidadPlanificada = 10,
+            Estado = "PLANIFICADA"
+        };
+        fixture.Context.OrdenProduccions.Add(order);
+        await fixture.Context.SaveChangesAsync();
+
+        var result = await fixture.Service.CancelPlannedOrderAsync(order.Id);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal("CANCELADA", order.Estado);
+    }
+
+    [Fact]
+    public async Task ReverseProductionOrderAsync_RejectsOrderOutsideInProcessState()
+    {
+        using var fixture = new ProductionServiceFixture();
+        var order = new OrdenProduccion
+        {
+            Id = Guid.NewGuid(),
+            EntidadId = fixture.EntityId,
+            NumeroOrden = "OP-TEST",
+            ProductoTerminadoId = fixture.FinishedProductId,
+            ListaMaterialesId = Guid.NewGuid(),
+            AlmacenInsumosId = Guid.NewGuid(),
+            AlmacenProductoId = Guid.NewGuid(),
+            CantidadPlanificada = 10,
+            Estado = "PLANIFICADA"
+        };
+        fixture.Context.OrdenProduccions.Add(order);
+        await fixture.Context.SaveChangesAsync();
+
+        var result = await fixture.Service.ReverseProductionOrderAsync(order.Id, fixture.UserId);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Solo se pueden revertir", result.Message);
+        Assert.Equal("PLANIFICADA", order.Estado);
+    }
+
+    [Fact]
+    public async Task GenerateOrdersFromPlanAsync_RejectsDraftPlan()
+    {
+        using var fixture = new ProductionServiceFixture();
+        var plan = new PlanProduccion
+        {
+            Id = fixture.PlanId,
+            EntidadId = fixture.EntityId,
+            Anio = 2026,
+            Mes = 12,
+            Estado = "BORRADOR",
+            CreadoEn = DateTimeOffset.UtcNow
+        };
+        fixture.Context.PlanProduccions.Add(plan);
+        await fixture.Context.SaveChangesAsync();
+
+        var result = await fixture.Service.GenerateOrdersFromPlanAsync(plan.Id, fixture.UserId);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(0, result.OrdersCreated);
+        Assert.Contains("aprobados", result.Message);
+    }
 }
 
 internal sealed class ProductionServiceFixture : IDisposable
 {
     public Guid EntityId { get; } = Guid.NewGuid();
     public Guid PlanId { get; } = Guid.NewGuid();
+    public Guid UserId { get; } = Guid.NewGuid();
     public Guid FinishedProductId { get; } = Guid.NewGuid();
     public Guid MaterialProductId { get; } = Guid.NewGuid();
     public AppDbContext Context { get; }
@@ -332,7 +408,7 @@ internal sealed class ProductionServiceFixture : IDisposable
     {
         var entityProvider = new Mock<IEntidadProvider>();
         entityProvider.SetupGet(p => p.CurrentEntidadId).Returns(EntityId);
-        entityProvider.SetupGet(p => p.CurrentUsuarioId).Returns(Guid.NewGuid());
+        entityProvider.SetupGet(p => p.CurrentUsuarioId).Returns(UserId);
         entityProvider.SetupGet(p => p.IsMaster).Returns(false);
 
         var options = new DbContextOptionsBuilder<AppDbContext>()

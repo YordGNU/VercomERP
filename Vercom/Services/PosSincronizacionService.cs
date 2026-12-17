@@ -144,51 +144,164 @@ public sealed class PosSincronizacionService
         catch (DbUpdateException) { /* best effort */ }
     }
 
+    // P0.2: la numeración del terminal sale SIEMPRE de un bloque reservado. Antes, un
+    // dispositivo sin bloque caía al consecutivo de la entidad y dos cajas offline pedían el
+    // mismo número ("Ya existe una factura con esa numeración"). El bloque se solicita desde
+    // el terminal al sincronizar (POST rangos/solicitar).
     public async Task<(string? Numero, string? Error)> SiguienteNumeroAsync(Guid deviceId, string serie, CancellationToken cancellationToken)
     {
         var device = await _db.DispositivoPos.IgnoreQueryFilters().AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == deviceId, cancellationToken);
         if (device is null || (EntidadSolicitante() is Guid entidad && device.EntidadId != entidad))
             return (null, "Dispositivo POS no encontrado.");
-        if (string.IsNullOrWhiteSpace(serie) || serie.Length > 10)
+        var serieNormalizada = NormalizarSerie(serie);
+        if (serieNormalizada is null)
             return (null, "Serie de facturación inválida.");
 
-        // Si el servidor reservó bloques a este dispositivo para la serie, la numeración tiene que
-        // salir del bloque: es exactamente lo que exige ProcesarCoreAsync al validar la venta. Sin
-        // bloques reservados la asigna el consecutivo de la entidad, igual que el resto del ERP.
         var rangos = await _db.PosRangoNumeracions.IgnoreQueryFilters().AsNoTracking()
-            .Where(r => r.DispositivoPosId == deviceId && r.Serie == serie && !r.Agotado)
+            .Where(r => r.DispositivoPosId == deviceId && r.Serie == serieNormalizada)
             .OrderBy(r => r.NumeroDesde)
-            .Select(r => new { r.NumeroDesde, r.NumeroHasta, r.NumeroSiguienteLocal })
             .ToListAsync(cancellationToken);
 
-        foreach (var rango in rangos)
+        if (rangos.Count == 0)
+            return (null, $"El dispositivo POS no tiene bloque de numeración para la serie {serieNormalizada}. " +
+                          "Sincronice el terminal para solicitarlo al administrador.");
+
+        foreach (var rango in rangos.Where(r => !r.Agotado))
         {
-            var ultimo = await UltimoNumeroEnBloqueAsync(device, serie, rango.NumeroDesde, rango.NumeroHasta, cancellationToken);
-            var siguiente = Math.Max(rango.NumeroDesde, Math.Max(ultimo, rango.NumeroSiguienteLocal) + 1);
+            var siguiente = await SiguienteEnBloqueAsync(device, rango, cancellationToken);
             if (siguiente <= rango.NumeroHasta)
                 return (siguiente.ToString().PadLeft(rango.NumeroHasta.ToString().Length, '0'), null);
         }
 
-        if (rangos.Count > 0)
-            return (null, $"Los bloques de numeración reservados al dispositivo para la serie {serie} están agotados.");
+        return (null, $"Los bloques de numeración reservados al dispositivo para la serie {serieNormalizada} están agotados. " +
+                      "Solicite un bloque nuevo desde el terminal.");
+    }
 
-        var numero = await _consecutivo.ObtenerSiguienteNumeroAsync(
-            device.EntidadId, device.SucursalId, DocumentoTipo.FacturaVenta, serie);
+    /// <summary>
+    /// Bloques del dispositivo, con el siguiente número y lo que queda de cada uno. Es lo que
+    /// muestra el terminal en Configuración/Sincronización.
+    /// </summary>
+    public async Task<(IReadOnlyList<PosRangoNumeracionDto>? Result, string? Error)> ObtenerRangosAsync(
+        Guid deviceId, string? serie, CancellationToken cancellationToken)
+    {
+        var device = await _db.DispositivoPos.IgnoreQueryFilters().AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == deviceId, cancellationToken);
+        if (device is null || (EntidadSolicitante() is Guid entidad && device.EntidadId != entidad))
+            return (null, "Dispositivo POS no encontrado.");
+        var serieNormalizada = NormalizarSerie(serie);
+        if (serieNormalizada is null) return (null, "Serie de facturación inválida.");
 
-        // Las ventas POS llegan con la numeración que asignó el terminal y no consumen el
-        // consecutivo de la entidad, así que este puede quedar por detrás de las facturas ya
-        // emitidas (caso típico: se reinstala la app y su vale local vuelve a 000001). Se
-        // devuelve el mayor entre el consecutivo y el último número realmente usado para no
-        // proponer una numeración que ProcesarCoreAsync rechazaría por duplicada.
-        if (long.TryParse(numero, out var consecutivo))
+        var rangos = await _db.PosRangoNumeracions.IgnoreQueryFilters().AsNoTracking()
+            .Where(r => r.DispositivoPosId == deviceId && r.Serie == serieNormalizada)
+            .OrderBy(r => r.NumeroDesde)
+            .ToListAsync(cancellationToken);
+
+        var resultado = new List<PosRangoNumeracionDto>(rangos.Count);
+        foreach (var rango in rangos)
+            resultado.Add(await MapRangoAsync(device, rango, cancellationToken));
+        return (resultado, null);
+    }
+
+    /// <summary>
+    /// Reserva un bloque contiguo para el terminal. Bajo transacción SERIALIZABLE toma el
+    /// máximo entre lo facturado, lo ya reservado y el consecutivo de la entidad, y adelanta
+    /// el consecutivo hasta el final del bloque para que el ERP no reutilice esos números.
+    /// </summary>
+    public async Task<(PosRangoNumeracionDto? Result, string? Error)> SolicitarRangoAsync(
+        Guid deviceId, string? serie, int? cantidad, CancellationToken cancellationToken)
+    {
+        var device = await _db.DispositivoPos.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(x => x.Id == deviceId, cancellationToken);
+        if (device is null || (EntidadSolicitante() is Guid entidad && device.EntidadId != entidad))
+            return (null, "Dispositivo POS no encontrado.");
+        var serieNormalizada = NormalizarSerie(serie);
+        if (serieNormalizada is null) return (null, "Serie de facturación inválida.");
+
+        var tamano = Math.Clamp(cantidad ?? 500, 10, 10_000);
+        var ownsTransaction = _db.Database.CurrentTransaction == null;
+        await using var transaction = ownsTransaction
+            ? await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            : null;
+        try
         {
-            var ultimoEmitido = await UltimoNumeroEnBloqueAsync(device, serie, 1, long.MaxValue, cancellationToken);
-            if (ultimoEmitido >= consecutivo)
-                return ((ultimoEmitido + 1).ToString().PadLeft(numero.Length, '0'), null);
-        }
+            var ultimoFacturado = await UltimoNumeroEnBloqueAsync(device, serieNormalizada, 1, long.MaxValue, cancellationToken);
+            var ultimoReservado = await _db.PosRangoNumeracions.IgnoreQueryFilters()
+                .Where(r => r.Serie == serieNormalizada
+                            && r.DispositivoPos.EntidadId == device.EntidadId
+                            && r.DispositivoPos.SucursalId == device.SucursalId)
+                .MaxAsync(r => (long?)r.NumeroHasta, cancellationToken) ?? 0;
+            var consecutivo = await _db.Consecutivos.IgnoreQueryFilters().AsNoTracking()
+                .Where(c => c.EntidadId == device.EntidadId
+                            && (c.SucursalId == device.SucursalId || c.SucursalId == null)
+                            && c.TipoDocumento == DocumentoTipo.FacturaVenta
+                            && c.Serie == serieNormalizada)
+                .MaxAsync(c => (long?)c.UltimoNumero, cancellationToken) ?? 0;
 
-        return (numero, null);
+            var desde = Math.Max(1, Math.Max(ultimoFacturado, Math.Max(ultimoReservado, consecutivo)) + 1);
+            var hasta = desde + tamano - 1;
+
+            var rango = new PosRangoNumeracion
+            {
+                Id = Guid.NewGuid(),
+                DispositivoPosId = deviceId,
+                TipoDocumento = DocumentoTipo.FacturaVenta,
+                Serie = serieNormalizada,
+                NumeroDesde = desde,
+                NumeroHasta = hasta,
+                NumeroSiguienteLocal = desde,
+                AsignadoEn = DateTimeOffset.UtcNow,
+                Agotado = false
+            };
+            _db.PosRangoNumeracions.Add(rango);
+
+            // El ERP sigue numerando por encima del bloque del terminal.
+            await _consecutivo.AsegurarNumeroUsadoAsync(
+                device.EntidadId, device.SucursalId, DocumentoTipo.FacturaVenta, serieNormalizada, hasta);
+
+            await _db.SaveChangesAsync(cancellationToken);
+            if (ownsTransaction) await transaction!.CommitAsync(cancellationToken);
+
+            _logger.LogInformation("Bloque de numeración {Serie}-{Desde}..{Hasta} asignado al dispositivo {Dispositivo}",
+                serieNormalizada, desde, hasta, device.Codigo);
+            return (await MapRangoAsync(device, rango, cancellationToken), null);
+        }
+        catch (DbUpdateException ex) when ((ex.InnerException as SqlException)?.Number is 1205)
+        {
+            return (null, "Otro terminal estaba solicitando numeración a la vez; reintente la sincronización.");
+        }
+    }
+
+    private static string? NormalizarSerie(string? serie)
+    {
+        var valor = string.IsNullOrWhiteSpace(serie) ? "A" : serie.Trim().ToUpperInvariant();
+        return valor.Length > 10 ? null : valor;
+    }
+
+    // El bloque guarda "el siguiente número a usar" (no el último usado): así procesar una
+    // venta solo lo sube a numero+1 y la siguiente consulta no salta un número.
+    private async Task<long> SiguienteEnBloqueAsync(DispositivoPo device, PosRangoNumeracion rango, CancellationToken cancellationToken)
+    {
+        var ultimo = await UltimoNumeroEnBloqueAsync(device, rango.Serie, rango.NumeroDesde, rango.NumeroHasta, cancellationToken);
+        return Math.Max(rango.NumeroDesde, Math.Max(ultimo + 1, rango.NumeroSiguienteLocal));
+    }
+
+    private async Task<PosRangoNumeracionDto> MapRangoAsync(DispositivoPo device, PosRangoNumeracion rango, CancellationToken cancellationToken)
+    {
+        var siguiente = rango.Agotado
+            ? Math.Max(rango.NumeroHasta + 1, rango.NumeroSiguienteLocal)
+            : await SiguienteEnBloqueAsync(device, rango, cancellationToken);
+        return new PosRangoNumeracionDto
+        {
+            Id = rango.Id,
+            Serie = rango.Serie,
+            NumeroDesde = rango.NumeroDesde,
+            NumeroHasta = rango.NumeroHasta,
+            SiguienteNumero = siguiente,
+            Disponibles = Math.Max(0, rango.NumeroHasta - siguiente + 1),
+            Agotado = siguiente > rango.NumeroHasta,
+            AsignadoEn = rango.AsignadoEn
+        };
     }
 
     // TRY_CAST del lado del servidor: en comercial.factura_venta conviven numeraciones no
@@ -315,20 +428,21 @@ public sealed class PosSincronizacionService
             (entidadSolicitante is Guid ent && device.EntidadId != ent))
             return (null, "La venta no corresponde al dispositivo POS.", true);
 
-        // Numeración: si el servidor reservó rangos a este dispositivo para la serie, el número
-        // debe caer dentro de uno de ellos. Sin rango reservado se conserva el comportamiento
-        // previo (el terminal asigna la numeración y el único freno es el índice único).
-        var rangos = await _db.PosRangoNumeracions.IgnoreQueryFilters()
+        // Numeración: el número debe caer dentro de un bloque del dispositivo. Sin bloque no se
+        // factura (P0.2): aceptar cualquier número era lo que permitía que dos cajas offline
+        // chocaran con la misma serie y número.
+        var rangos = await _db.PosRangoNumeracions.IgnoreQueryFilters().AsNoTracking()
             .Where(r => r.DispositivoPosId == deviceId && r.Serie == data.Serie)
             .Select(r => new { r.NumeroDesde, r.NumeroHasta })
             .ToListAsync(cancellationToken);
-        if (rangos.Count > 0)
-        {
-            if (!long.TryParse(data.NumeroFactura, out var numero))
-                return (null, $"La numeración '{data.NumeroFactura}' no es válida para la serie {data.Serie}.", false);
-            if (!rangos.Any(r => numero >= r.NumeroDesde && numero <= r.NumeroHasta))
-                return (null, $"La numeración {data.Serie}-{data.NumeroFactura} está fuera del rango reservado al dispositivo.", true);
-        }
+        if (rangos.Count == 0)
+            return (null, $"El dispositivo POS no tiene bloque de numeración para la serie {data.Serie}; solicite uno al sincronizar.", true);
+        if (!long.TryParse(data.NumeroFactura, out var numero))
+            return (null, $"La numeración '{data.NumeroFactura}' no es válida para la serie {data.Serie}.", false);
+        if (!rangos.Any(r => numero >= r.NumeroDesde && numero <= r.NumeroHasta))
+            return (null, $"La numeración {data.Serie}-{data.NumeroFactura} está fuera del rango reservado al dispositivo.", true);
+
+
 
         var entidadValida = await _db.Entidads.IgnoreQueryFilters().AnyAsync(x => x.Id == data.EntidadId && x.Activo, cancellationToken);
         var sucursalValida = await _db.Sucursals.IgnoreQueryFilters().AnyAsync(x => x.Id == data.SucursalId && x.EntidadId == data.EntidadId && x.Activo, cancellationToken);
@@ -375,10 +489,27 @@ public sealed class PosSincronizacionService
             return (null, "Ya existe una factura con esa numeración (serie y número) en la entidad y sucursal de la venta.", false);
 
         // La venta llega con la numeración del terminal y no consume el consecutivo de la
-        // entidad: se adelanta para que la facturación del ERP no reutilice ese número.
+        // entidad: se adelanta para que la facturación del ERP no reutilice ese número. El
+        // bloque guarda el siguiente número a usar y se adelanta al facturar (no al consultar,
+        // ni cuando la venta se rechaza) para que el back office vea el consumo real.
         if (long.TryParse(data.NumeroFactura, out var numeroVenta))
+        {
             await _consecutivo.AsegurarNumeroUsadoAsync(
                 data.EntidadId, data.SucursalId, DocumentoTipo.FacturaVenta, data.Serie, numeroVenta);
+
+            var rangoUsado = await _db.PosRangoNumeracions.IgnoreQueryFilters()
+                .Where(r => r.DispositivoPosId == deviceId && r.Serie == data.Serie
+                            && numeroVenta >= r.NumeroDesde && numeroVenta <= r.NumeroHasta)
+                .OrderBy(r => r.NumeroDesde)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (rangoUsado is not null)
+            {
+                if (rangoUsado.NumeroSiguienteLocal <= numeroVenta)
+                    rangoUsado.NumeroSiguienteLocal = numeroVenta + 1;
+                if (numeroVenta >= rangoUsado.NumeroHasta)
+                    rangoUsado.Agotado = true;
+            }
+        }
 
         // IgnoreQueryFilters: el query filter global (vía caja → entidad) depende del HttpContext;
         // en el scope del worker no existe y vaciaría la sesión. La pertenencia a la caja/entidad

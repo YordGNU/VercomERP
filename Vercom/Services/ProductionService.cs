@@ -647,7 +647,7 @@ public class ProductionService : IProductionService
 
             if (maintenance.Costo.HasValue && maintenance.Costo.Value > 0)
             {
-                var cuentaGastoCodigo = await _paramService.ObtenerValorVigenteAsync(maintenance.Equipo.EntidadId, "CTA_MANTENIMIENTO") ?? "822.0000";
+                var cuentaGastoCodigo = await _paramService.ObtenerValorVigenteAsync(maintenance.Equipo.EntidadId, "CTA_MANTENIMIENTO") ?? "51102";
                 var cuentaCajaCodigo = await _paramService.ObtenerValorVigenteAsync(maintenance.Equipo.EntidadId, "CTA_CAJA_MN") ?? "101.0000";
                 var cuentaGasto = await _context.CuentaContables.FirstOrDefaultAsync(c => c.EntidadId == maintenance.Equipo.EntidadId && c.Codigo == cuentaGastoCodigo && c.Activo && c.AceptaMovimiento);
                 var cuentaCaja = await _context.CuentaContables.FirstOrDefaultAsync(c => c.EntidadId == maintenance.Equipo.EntidadId && c.Codigo == cuentaCajaCodigo && c.Activo && c.AceptaMovimiento);
