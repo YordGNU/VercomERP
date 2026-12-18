@@ -15,7 +15,7 @@ namespace Vercom.Tests.Integration;
 /// </summary>
 public class PosVentaE2ETests
 {
-    private static PosSincronizacionService CrearServicio(AppDbContext db, Guid? entidadDelToken = null)
+    private static PosSincronizacionService CrearServicio(AppDbContext db, Guid? entidadDelToken = null, INotificationService? notificaciones = null)
     {
         var provider = new TestEntidadProvider(TestDb.EntidadIdSeed, TestDb.UsuarioIdSeed, isMaster: true);
         var parametros = new ParametroSistemaService(db);
@@ -28,8 +28,24 @@ public class PosVentaE2ETests
             ? new TestEntidadProvider(entidad, TestDb.UsuarioIdSeed)
             : provider;
 
-        return new PosSincronizacionService(db, new NotificacionNula(), inventario, contabilidad, parametros,
+        return new PosSincronizacionService(db, notificaciones ?? new NotificacionNula(), inventario, contabilidad, parametros,
             NullLogger<PosSincronizacionService>.Instance, solicitante, new ConsecutivoService(db));
+    }
+
+    private sealed class NotificacionEspia : INotificationService
+    {
+        public List<(string Titulo, string Mensaje, string Tipo)> Enviadas { get; } = new();
+
+        public Task NotifyEntityAsync(Guid entidadId, string title, string message, string type = "info")
+        {
+            Enviadas.Add((title, message, type));
+            return Task.CompletedTask;
+        }
+
+        public Task NotifyUserAsync(Guid userId, string title, string message, string type = "info") => Task.CompletedTask;
+        public Task NotifyMasterAsync(string title, string message, string type = "warning") => Task.CompletedTask;
+        public Task EnqueueEventAsync(string eventName, object payload, Guid? entidadId = null) => Task.CompletedTask;
+        public Task<int> ProcessPendingWebhooksAsync(int batchSize = 10) => Task.FromResult(0);
     }
 
     [DbFact(RequiereDatosBase = true)]
@@ -556,6 +572,81 @@ public class PosVentaE2ETests
         Assert.Null(otra.Result);
         Assert.NotNull(otra.Error);
         Assert.Contains("excede", otra.Error);
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task UnaVentaSinExistenciaSuficienteSeFacturaYDejaStockNegativoPorDefecto()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db, montoApertura: 500m);
+        var ctx = await PosVentaFixture.PrepararAsync(db, sesion, existenciaInicial: 1m);
+        var espia = new NotificacionEspia();
+        var servicio = CrearServicio(db, notificaciones: espia);
+
+        var request = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m);
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
+        Assert.Null(recibida.Error);
+
+        var (result, error, conflict) = await servicio.ProcesarAsync(
+            sesion.DispositivoPosId, request.IdempotencyKey, CancellationToken.None);
+
+        Assert.Null(error);
+        Assert.False(conflict);
+        Assert.Equal("PROCESADO", result!.Estado);
+
+        var existencia = await db.Existencia.AsNoTracking()
+            .FirstAsync(e => e.AlmacenId == ctx.AlmacenId && e.ProductoId == ctx.ProductoId);
+        Assert.Equal(-1m, existencia.Cantidad);
+
+        var alerta = Assert.Single(espia.Enviadas, n => n.Titulo == "venta_sin_existencia");
+        Assert.Equal("warning", alerta.Tipo);
+        Assert.Contains("vendido 2", alerta.Mensaje);
+        Assert.Contains("disponible 1", alerta.Mensaje);
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task ConLaPoliticaEstrictaSeRechazaIndicandoProductoYCantidadFaltante()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db);
+        var ctx = await PosVentaFixture.PrepararAsync(db, sesion, existenciaInicial: 1m);
+        await PosVentaFixture.ConfigurarSobregiroAsync(db, ctx, permite: false);
+        var servicio = CrearServicio(db);
+
+        var request = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m);
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
+        Assert.Null(recibida.Error);
+
+        var (result, error, conflict) = await servicio.ProcesarAsync(
+            sesion.DispositivoPosId, request.IdempotencyKey, CancellationToken.None);
+
+        Assert.Null(result);
+        Assert.NotNull(error);
+        Assert.False(conflict);
+        Assert.Contains("existencia insuficiente", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("disponible 1", error);
+        Assert.Contains("faltan 1", error);
+
+        var producto = await db.Productos.AsNoTracking().FirstAsync(p => p.Id == ctx.ProductoId);
+        Assert.Contains(producto.Nombre, error);
+
+        var pendiente = await db.PosVentaPendientes.AsNoTracking()
+            .FirstAsync(p => p.IdempotencyKey == request.IdempotencyKey);
+        Assert.Equal("ERROR", pendiente.Estado);
+        Assert.Equal(error, pendiente.MensajeError);
+        Assert.Null(pendiente.FacturaId);
+
+        var existencia = await db.Existencia.AsNoTracking()
+            .FirstAsync(e => e.AlmacenId == ctx.AlmacenId && e.ProductoId == ctx.ProductoId);
+        Assert.Equal(1m, existencia.Cantidad);
 
         await tx.RollbackAsync();
     }

@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using VERCOM.Helpers;
@@ -80,6 +81,39 @@ public class PosTerminalWebTests
 
         var conParametro = await config.GetConfiguracionPorDispositivoAsync(sesion.DispositivoPosId, device.EntidadId, CancellationToken.None);
         Assert.Equal("B", conParametro!.Serie);
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task LaConfiguracionAnonimaLeeLosParametrosAunqueNoHayaEntidadEnElToken()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db);
+        var device = await db.DispositivoPos.AsNoTracking().FirstAsync(d => d.Id == sesion.DispositivoPosId);
+        db.ParametroSistemas.Add(new ParametroSistema
+        {
+            EntidadId = device.EntidadId,
+            Codigo = "POS_PERMITE_SOBREGIRO",
+            Valor = "false",
+            TipoDato = "STRING",
+            Descripcion = "Política estricta (prueba)",
+            VigenteDesde = DateOnly.FromDateTime(DateTime.Today)
+        });
+        await db.SaveChangesAsync();
+
+        // El endpoint /api/pos/config/dispositivo es anónimo: CurrentEntidadId = Guid.Empty y el
+        // filtro global multi-entidad ocultaría nucleo.parametro_sistema.
+        await using var anon = TestDb.Create(isMaster: false, entidadId: Guid.Empty);
+        anon.Database.SetDbConnection(db.Database.GetDbConnection());
+        anon.Database.UseTransaction(tx.GetDbTransaction());
+        var config = new PosConfigService(anon, new ParametroSistemaService(anon));
+        var cfg = await config.GetConfiguracionPorDispositivoAsync(sesion.DispositivoPosId, device.EntidadId, CancellationToken.None);
+
+        Assert.NotNull(cfg);
+        Assert.False(cfg!.PermiteSobregiro);
 
         await tx.RollbackAsync();
     }

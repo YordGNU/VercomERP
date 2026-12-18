@@ -153,6 +153,32 @@ public static class PosVentaFixture
         await db.SaveChangesAsync();
     }
 
+    public static async Task ConfigurarSobregiroAsync(AppDbContext db, ContextoVenta ctx, bool permite)
+    {
+        var hoy = DateOnly.FromDateTime(DateTime.Today);
+        var parametro = await db.ParametroSistemas
+            .FirstOrDefaultAsync(p => p.EntidadId == ctx.EntidadId && p.Codigo == "POS_PERMITE_SOBREGIRO" && p.VigenteDesde == hoy);
+
+        if (parametro is null)
+        {
+            db.ParametroSistemas.Add(new ParametroSistema
+            {
+                EntidadId = ctx.EntidadId,
+                Codigo = "POS_PERMITE_SOBREGIRO",
+                Valor = permite ? "true" : "false",
+                TipoDato = "STRING",
+                Descripcion = "Permite facturar POS con existencia insuficiente (prueba)",
+                VigenteDesde = hoy
+            });
+        }
+        else
+        {
+            parametro.Valor = permite ? "true" : "false";
+        }
+
+        await db.SaveChangesAsync();
+    }
+
     public static decimal Total(decimal cantidad, decimal precioUnitario, decimal descuentoPorcentaje = 0m, decimal impuestoPorcentaje = 0m)
     {
         var bruto = cantidad * precioUnitario;

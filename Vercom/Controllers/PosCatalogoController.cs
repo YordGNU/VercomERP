@@ -15,8 +15,13 @@ namespace VERCOM.Controllers;
 public sealed class PosCatalogoController : ControllerBase
 {
     private readonly PosCatalogoService _service;
+    private readonly PosInventarioService _inventarioService;
 
-    public PosCatalogoController(PosCatalogoService service) => _service = service;
+    public PosCatalogoController(PosCatalogoService service, PosInventarioService inventarioService)
+    {
+        _service = service;
+        _inventarioService = inventarioService;
+    }
 
     [HttpGet("productos")]
     public async Task<ActionResult<IReadOnlyList<PosProductoDto>>> GetProductos(
@@ -30,6 +35,19 @@ public sealed class PosCatalogoController : ControllerBase
         var entidadIdRaw = User.FindFirstValue("EntidadId");
         if (!Guid.TryParse(entidadIdRaw, out var entidadId) || entidadId == Guid.Empty) return Unauthorized();
         return Ok(await _service.GetProductosAsync(almacenId, entidadId, familiaId, search, updatedSince, cancellationToken));
+    }
+
+    // P0.4: alta de productos creados en el terminal. Idempotente por uuidLocal
+    // (el servidor lo usa como Id); un código duplicado con otro uuid es 409.
+    [HttpPost("productos")]
+    public async Task<ActionResult> CrearProducto([FromBody] CrearProductoPosRequest request, CancellationToken cancellationToken = default)
+    {
+        var entidadIdRaw = User.FindFirstValue("EntidadId");
+        if (!Guid.TryParse(entidadIdRaw, out var entidadId) || entidadId == Guid.Empty) return Unauthorized();
+        var result = await _inventarioService.CrearProductoAsync(entidadId, request, cancellationToken);
+        if (result.Error is not null)
+            return result.Conflict ? Conflict(new { message = result.Error }) : BadRequest(new { message = result.Error });
+        return result.Duplicado ? Ok(result.Result) : StatusCode(StatusCodes.Status201Created, result.Result);
     }
 
     [HttpGet("familias")]

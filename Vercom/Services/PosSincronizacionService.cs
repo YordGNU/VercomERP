@@ -456,14 +456,57 @@ public sealed class PosSincronizacionService
         var products = await _db.Productos.IgnoreQueryFilters().Where(x => x.Activo && ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
         var stock = await _db.Existencia.IgnoreQueryFilters().Where(x => x.AlmacenId == data.AlmacenId && ids.Contains(x.ProductoId)).ToDictionaryAsync(x => x.ProductoId, cancellationToken);
 
+        if (products.Count != ids.Count)
+        {
+            var inexistentes = ids.Where(id => !products.ContainsKey(id));
+            return (null, $"Producto inexistente o inactivo: {string.Join(", ", inexistentes)}.", false);
+        }
+
         // Validación por SUMA de cantidades por producto (varias líneas del mismo artículo),
         // no línea a línea, para evitar dejar stock negativo.
         var demand = data.Lineas
             .GroupBy(x => x.ProductoId)
             .ToDictionary(g => g.Key, g => g.Sum(x => x.Cantidad));
-        if (products.Count != ids.Count ||
-            demand.Any(kv => !stock.ContainsKey(kv.Key) || stock[kv.Key].Cantidad < kv.Value))
-            return (null, "Producto inexistente o existencia insuficiente.", true);
+        var permiteSobregiro = await PermiteSobregiroAsync(data.EntidadId);
+        var faltantes = demand
+            .Select(kv => new
+            {
+                kv.Key,
+                Vendido = kv.Value,
+                Disponible = stock.TryGetValue(kv.Key, out var existenciaActual) ? existenciaActual.Cantidad : 0m
+            })
+            .Where(x => x.Disponible < x.Vendido)
+            .ToList();
+        if (faltantes.Count > 0 && !permiteSobregiro)
+        {
+            var detalle = string.Join("; ", faltantes.Select(f =>
+            {
+                var producto = products[f.Key];
+                return $"{producto.Nombre} ({producto.Codigo}): disponible {Math.Max(0m, f.Disponible):0.##}, faltan {f.Vendido - Math.Max(0m, f.Disponible):0.##}";
+            }));
+            return (null, $"Existencia insuficiente: {detalle}.", false);
+        }
+
+        var sinFilaStock = new HashSet<Guid>();
+        if (permiteSobregiro)
+        {
+            foreach (var f in faltantes.Where(f => !stock.ContainsKey(f.Key)))
+            {
+                var nueva = new Existencium
+                {
+                    Id = Guid.NewGuid(),
+                    AlmacenId = data.AlmacenId,
+                    ProductoId = f.Key,
+                    Cantidad = -f.Vendido,
+                    CostoPromedio = 0m,
+                    StockMinimo = 0m,
+                    ActualizadoEn = DateTimeOffset.UtcNow
+                };
+                _db.Existencia.Add(nueva);
+                stock[f.Key] = nueva;
+                sinFilaStock.Add(f.Key);
+            }
+        }
 
         var (subtotal, discount, tax, total) = Totales(data);
         // Una venta de importe cero no debe facturarse (Validate ya lo rechaza al recibir; se
@@ -600,10 +643,31 @@ public sealed class PosSincronizacionService
         // El orden por ProductoId evita interbloqueos entre dispositivos con el mismo set de ítems.
         foreach (var kv in demand.OrderBy(x => x.Key))
         {
-            var affected = await _db.Database.ExecuteSqlInterpolatedAsync(
-                $"UPDATE inventario.existencia SET cantidad = cantidad - {kv.Value}, actualizado_en = SYSDATETIMEOFFSET() WHERE almacen_id = {data.AlmacenId} AND producto_id = {kv.Key} AND cantidad >= {kv.Value}",
-                cancellationToken);
-            if (affected == 0) return (null, "Producto inexistente o existencia insuficiente.", true);
+            if (sinFilaStock.Contains(kv.Key)) continue;
+            if (permiteSobregiro)
+            {
+                var affected = await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE inventario.existencia SET cantidad = cantidad - {kv.Value}, actualizado_en = SYSDATETIMEOFFSET() WHERE almacen_id = {data.AlmacenId} AND producto_id = {kv.Key}",
+                    cancellationToken);
+                if (affected == 0)
+                    return (null, $"No se encontró la existencia del producto {products[kv.Key].Nombre} ({products[kv.Key].Codigo}) en el almacén.", true);
+            }
+            else
+            {
+                var affected = await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE inventario.existencia SET cantidad = cantidad - {kv.Value}, actualizado_en = SYSDATETIMEOFFSET() WHERE almacen_id = {data.AlmacenId} AND producto_id = {kv.Key} AND cantidad >= {kv.Value}",
+                    cancellationToken);
+                if (affected == 0)
+                {
+                    var actual = await _db.Existencia.IgnoreQueryFilters().AsNoTracking()
+                        .Where(e => e.AlmacenId == data.AlmacenId && e.ProductoId == kv.Key)
+                        .Select(e => (decimal?)e.Cantidad)
+                        .FirstOrDefaultAsync(cancellationToken) ?? 0m;
+                    var producto = products[kv.Key];
+                    var disponible = Math.Max(0m, actual);
+                    return (null, $"Existencia insuficiente para {producto.Nombre} ({producto.Codigo}): disponible {disponible:0.##}, faltan {kv.Value - disponible:0.##}.", false);
+                }
+            }
         }
 
         foreach (var payment in data.Pagos)
@@ -641,6 +705,20 @@ public sealed class PosSincronizacionService
 
         await _notifications.NotifyEntityAsync(data.EntidadId, "Venta POS procesada",
             $"{device.Nombre}: venta {data.Serie}{data.NumeroFactura} por {total:N2} {data.Moneda}.", "success");
+
+        if (faltantes.Count > 0)
+        {
+            var detalle = string.Join("; ", faltantes.Select(f =>
+            {
+                var producto = products[f.Key];
+                return $"{producto.Nombre} ({producto.Codigo}): vendido {f.Vendido:0.##}, disponible {f.Disponible:0.##}";
+            }));
+            _logger.LogWarning("Venta POS {Serie}-{Numero} facturada sin existencia suficiente: {Detalle}",
+                data.Serie, data.NumeroFactura, detalle);
+            await _notifications.NotifyEntityAsync(data.EntidadId, "venta_sin_existencia",
+                $"Venta POS {data.Serie}-{data.NumeroFactura} facturada con existencia en negativo: {detalle}.",
+                "warning");
+        }
 
         return (Map(pending), null, false);
     }
@@ -1054,6 +1132,14 @@ public sealed class PosSincronizacionService
         FechaRecibidoServidor = x.FechaRecibidoServidor,
         SesionCajaPosId = x.SesionCajaPosId
     };
+
+    private async Task<bool> PermiteSobregiroAsync(Guid entidadId)
+    {
+        var valor = await _parametros.ObtenerValorVigenteAsync(entidadId, "POS_PERMITE_SOBREGIRO");
+        if (string.IsNullOrWhiteSpace(valor)) return true;
+        var normalizado = valor.Trim().ToLowerInvariant();
+        return normalizado is not ("false" or "0" or "no" or "falso");
+    }
 
     private static string? Validate(VentaPosPayload? sale)
     {

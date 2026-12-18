@@ -87,6 +87,10 @@ public sealed class PosConfigService
             ? "A"
             : serieConfigurada.Trim();
 
+        var sobregiroConfigurado = await _parametros.ObtenerValorVigenteAsync(device.EntidadId, "POS_PERMITE_SOBREGIRO");
+        var permiteSobregiro = string.IsNullOrWhiteSpace(sobregiroConfigurado)
+            || sobregiroConfigurado.Trim().ToLowerInvariant() is not ("false" or "0" or "no" or "falso");
+
         return new DispositivoConfigDto
         {
             EntidadId = device.EntidadId,
@@ -106,7 +110,8 @@ public sealed class PosConfigService
             DispositivoNombre = device.Nombre,
             TipoMovimientoVenta = tipoMovimiento?.Id ?? 1,
             ClienteConsumidorFinalId = clienteCF?.Id ?? Guid.Empty,
-            Serie = serie
+            Serie = serie,
+            PermiteSobregiro = permiteSobregiro
         };
     }
 

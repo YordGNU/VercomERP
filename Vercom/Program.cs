@@ -69,6 +69,7 @@ builder.Services.AddScoped<PosCajaService>();
 builder.Services.AddScoped<PosSincronizacionService>();
 builder.Services.AddScoped<PosSeguridadService>();
 builder.Services.AddScoped<PosConfigService>();
+builder.Services.AddScoped<PosInventarioService>();
 
 builder.Services.AddSignalR();
 
