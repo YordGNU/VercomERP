@@ -407,3 +407,45 @@ public sealed class MovimientoInventarioPosDto
     public string Tipo { get; init; } = string.Empty;
     public bool Duplicado { get; init; }
 }
+
+// ─── P1.1: telemetría de sincronización reportada por el terminal ────────────
+
+/// <summary>
+/// Foto de la cola local del terminal que viaja en el heartbeat (opcional: un heartbeat
+/// sin cuerpo sigue siendo válido). Se persiste como fila TELEMETRIA en pos_sync_log.
+/// </summary>
+public sealed class HeartbeatPosRequest
+{
+    public int? VentasPendientes { get; init; }
+    public int? VentasConError { get; init; }
+    public int? AntiguedadPendienteMasAntiguaMin { get; init; }
+    public string? UltimoError { get; init; }
+    public int? InventarioPendientes { get; init; }
+    public int? InventarioConError { get; init; }
+}
+
+/// <summary>
+/// Salud de sincronización de un dispositivo para el panel del ERP: lo que el servidor
+/// tiene en cola (`pos_venta_pendiente`) y lo último que el terminal reportó por heartbeat.
+/// </summary>
+public sealed class SaludSyncDispositivoDto
+{
+    public Guid DispositivoPosId { get; init; }
+    public string Codigo { get; init; } = string.Empty;
+    public string Nombre { get; init; } = string.Empty;
+    public string Estado { get; init; } = string.Empty;
+    public DateTimeOffset? UltimaSincronizacion { get; init; }
+
+    public int ServidorPendientes { get; init; }
+    public int ServidorConError { get; init; }
+    public int? ServidorAntiguedadMin { get; init; }
+    public string? ServidorUltimoError { get; init; }
+
+    public DateTimeOffset? TelemetriaEn { get; init; }
+    public int? TerminalVentasPendientes { get; init; }
+    public int? TerminalVentasConError { get; init; }
+    public int? TerminalInventarioPendientes { get; init; }
+    public int? TerminalInventarioConError { get; init; }
+    public int? TerminalAntiguedadMin { get; init; }
+    public string? TerminalUltimoError { get; init; }
+}

@@ -24,6 +24,8 @@ public class DispositivoPoController : Controller
             .GroupBy(s => s.CajaId)
             .ToDictionary(g => g.Key, g => g.First());
         ViewBag.SesionesActivas = openByCaja;
+        // P1.1: salud de sincronización por dispositivo (cola en servidor + último reporte del terminal).
+        ViewBag.SaludSync = (await _posService.GetSaludSyncAsync()).ToDictionary(s => s.DispositivoPosId);
         return View(items);
     }
 

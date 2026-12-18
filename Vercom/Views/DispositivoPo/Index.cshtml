@@ -1,6 +1,6 @@
 @using System.Linq
 @model IEnumerable<VERCOM.Models.DispositivoPo>
-@{ var devices = Model ?? Enumerable.Empty<VERCOM.Models.DispositivoPo>(); ViewBag.Title = "Dispositivos POS"; var total = devices.Count(); var online = devices.Count(d => d.Estado == "ACTIVO" && d.UltimaSincronizacion.HasValue && d.UltimaSincronizacion.Value > DateTimeOffset.Now.AddMinutes(-30)); var desconectados = devices.Count(d => d.Estado == "ACTIVO" && (!d.UltimaSincronizacion.HasValue || d.UltimaSincronizacion.Value <= DateTimeOffset.Now.AddMinutes(-30))); var noActivos = devices.Count(d => d.Estado != "ACTIVO"); var turnosAbiertos = devices.Count(d => d.SesionCajaPo != null && d.SesionCajaPo.FechaCierre == null); var sesiones = (Dictionary<Guid, VERCOM.Models.SesionCajaPo>?)ViewBag.SesionesActivas ?? new(); var headerActions = "<a href='" + Url.Action("Create") + "' class='btn btn-sm btn-primary'><i class='ti ti-device-laptop me-1'></i> REGISTRAR DISPOSITIVO</a>"; var pageHeader = new VERCOM.ViewModels.PageHeaderModel { Eyebrow = "Puntos de Venta", Title = "Gestión de Terminales de Venta (POS)", Subtitle = "Administración de hardware, licencias y sincronización de dispositivos móviles.", Icon = "ti-device-laptop", ActionsHtml = new Microsoft.AspNetCore.Html.HtmlString(headerActions) }; }
+@{ var devices = Model ?? Enumerable.Empty<VERCOM.Models.DispositivoPo>(); var saludSync = (Dictionary<Guid, VERCOM.DTOs.SaludSyncDispositivoDto>?)ViewBag.SaludSync ?? new(); ViewBag.Title = "Dispositivos POS"; var total = devices.Count(); var online = devices.Count(d => d.Estado == "ACTIVO" && d.UltimaSincronizacion.HasValue && d.UltimaSincronizacion.Value > DateTimeOffset.Now.AddMinutes(-30)); var desconectados = devices.Count(d => d.Estado == "ACTIVO" && (!d.UltimaSincronizacion.HasValue || d.UltimaSincronizacion.Value <= DateTimeOffset.Now.AddMinutes(-30))); var noActivos = devices.Count(d => d.Estado != "ACTIVO"); var turnosAbiertos = devices.Count(d => d.SesionCajaPo != null && d.SesionCajaPo.FechaCierre == null); var sesiones = (Dictionary<Guid, VERCOM.Models.SesionCajaPo>?)ViewBag.SesionesActivas ?? new(); var headerActions = "<a href='" + Url.Action("Create") + "' class='btn btn-sm btn-primary'><i class='ti ti-device-laptop me-1'></i> REGISTRAR DISPOSITIVO</a>"; var pageHeader = new VERCOM.ViewModels.PageHeaderModel { Eyebrow = "Puntos de Venta", Title = "Gestión de Terminales de Venta (POS)", Subtitle = "Administración de hardware, licencias y sincronización de dispositivos móviles.", Icon = "ti-device-laptop", ActionsHtml = new Microsoft.AspNetCore.Html.HtmlString(headerActions) }; }
 <partial name='_PageHeader' model='pageHeader' />
 
 
@@ -125,6 +125,33 @@
                                     <span class="text-muted tiny fw-bold">MAC:</span>
                                     <span class="small font-monospace">@item.IdentificadorHardware</span>
                                 </div>
+                            }
+                            @if (saludSync.TryGetValue(item.Id, out var salud))
+                            {
+                                <div class="d-flex justify-content-between mt-1">
+                                    <span class="text-muted tiny fw-bold">COLA SERVIDOR:</span>
+                                    <span class="small">@salud.ServidorPendientes pend · @salud.ServidorConError err@(salud.ServidorAntiguedadMin is > 0 ? $" · {salud.ServidorAntiguedadMin} min" : "")</span>
+                                </div>
+                                <div class="d-flex justify-content-between mt-1">
+                                    <span class="text-muted tiny fw-bold">COLA TERMINAL:</span>
+                                    <span class="small">
+                                        @if (salud.TelemetriaEn is null)
+                                        {
+                                            <text>sin reporte</text>
+                                        }
+                                        else
+                                        {
+                                            <text>@(salud.TerminalVentasPendientes ?? 0) pend · @(salud.TerminalVentasConError ?? 0) err · inv @(salud.TerminalInventarioPendientes ?? 0)/@(salud.TerminalInventarioConError ?? 0)</text>
+                                        }
+                                    </span>
+                                </div>
+                                @if (!string.IsNullOrWhiteSpace(salud.TerminalUltimoError ?? salud.ServidorUltimoError))
+                                {
+                                    <div class="d-flex justify-content-between mt-1">
+                                        <span class="text-danger tiny fw-bold">ÚLT. ERROR:</span>
+                                        <span class="small text-danger text-truncate" style="max-width: 65%;" title="@(salud.TerminalUltimoError ?? salud.ServidorUltimoError)">@(salud.TerminalUltimoError ?? salud.ServidorUltimoError)</span>
+                                    </div>
+                                }
                             }
                         </div>
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +17,8 @@ public interface IPosService
     Task<(IEnumerable<SelectListItem> Almacenes, IEnumerable<SelectListItem> Cajas)> GetUbicacionesPorSucursalAsync(Guid sucursalId);
     Task<(bool Succeeded, string Message)> SaveDeviceAsync(DispositivoPo device, Guid? entidadId = null);
     Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId);
+    Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId, HeartbeatPosRequest? telemetria);
+    Task<IReadOnlyList<SaludSyncDispositivoDto>> GetSaludSyncAsync();
 
     // Sesiones
     Task<IEnumerable<SesionCajaPo>> GetSessionsAsync();
@@ -164,7 +167,10 @@ public class PosService : IPosService
         catch (Exception ex) { return (false, ex.Message); }
     }
 
-    public async Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId)
+    public Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId) =>
+        HeartbeatAsync(dispositivoPosId, null);
+
+    public async Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId, HeartbeatPosRequest? telemetria)
     {
         if (dispositivoPosId == Guid.Empty) return (false, "Dispositivo requerido.");
         var device = await _context.DispositivoPos.FirstOrDefaultAsync(d => d.Id == dispositivoPosId);
@@ -172,10 +178,40 @@ public class PosService : IPosService
 
         // Transición OFFLINE -> ONLINE: se notifica cuando convive <30min (o nunca sincronizó),
         // evitando repetir el aviso en cada heartbeat periódico (~15 min).
+        var ahora = DateTimeOffset.UtcNow;
         var wasOnline = device.UltimaSincronizacion is not null &&
-            device.UltimaSincronizacion >= DateTimeOffset.UtcNow.AddMinutes(-30);
+            device.UltimaSincronizacion >= ahora.AddMinutes(-30);
 
-        device.UltimaSincronizacion = DateTimeOffset.UtcNow;
+        device.UltimaSincronizacion = ahora;
+
+        // P1.1: foto de la cola local del terminal. pos_sync_log no tenía uso; una fila
+        // TELEMETRIA por heartbeat conserva el último reporte sin cambios de esquema.
+        if (telemetria is not null)
+        {
+            var reporte = new HeartbeatPosRequest
+            {
+                VentasPendientes = telemetria.VentasPendientes,
+                VentasConError = telemetria.VentasConError,
+                AntiguedadPendienteMasAntiguaMin = telemetria.AntiguedadPendienteMasAntiguaMin,
+                UltimoError = telemetria.UltimoError is { } e && e.Length > 300 ? e[..300] : telemetria.UltimoError,
+                InventarioPendientes = telemetria.InventarioPendientes,
+                InventarioConError = telemetria.InventarioConError
+            };
+            _context.PosSyncLogs.Add(new PosSyncLog
+            {
+                Id = Guid.NewGuid(),
+                DispositivoPosId = device.Id,
+                TipoSync = "TELEMETRIA",
+                Direccion = "POS_SERVIDOR",
+                RegistrosProcesados = (reporte.VentasPendientes ?? 0) + (reporte.InventarioPendientes ?? 0),
+                Estado = "COMPLETADO",
+                DetalleError = JsonSerializer.Serialize(reporte,
+                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                IniciadoEn = ahora,
+                FinalizadoEn = ahora
+            });
+        }
+
         await _context.SaveChangesAsync();
 
         if (!wasOnline)
@@ -185,6 +221,97 @@ public class PosService : IPosService
         }
 
         return (true, null);
+    }
+
+    /// <summary>
+    /// P1.1: salud de sincronización por dispositivo — la cola que el servidor ya recibió
+    /// (pos_venta_pendiente) más el último reporte del terminal (pos_sync_log TELEMETRIA).
+    /// </summary>
+    public async Task<IReadOnlyList<SaludSyncDispositivoDto>> GetSaludSyncAsync()
+    {
+        var entidadId = EntidadId();
+        var dispositivos = await _context.DispositivoPos.AsNoTracking()
+            .Where(d => !entidadId.HasValue || d.EntidadId == entidadId.Value)
+            .OrderBy(d => d.Codigo)
+            .ToListAsync();
+        if (dispositivos.Count == 0) return Array.Empty<SaludSyncDispositivoDto>();
+
+        var ids = dispositivos.Select(d => d.Id).ToList();
+        var ahora = DateTimeOffset.UtcNow;
+
+        var enCola = await _context.PosVentaPendientes.AsNoTracking()
+            .Where(p => ids.Contains(p.DispositivoPosId) && (p.Estado == "PENDIENTE" || p.Estado == "ERROR"))
+            .OrderBy(p => p.FechaRecibidoServidor)
+            .ToListAsync();
+        var enColaPorDispositivo = enCola.GroupBy(p => p.DispositivoPosId).ToDictionary(g => g.Key, g => g.ToList());
+
+        var ultimaTelemetria = await _context.PosSyncLogs.AsNoTracking()
+            .Where(l => ids.Contains(l.DispositivoPosId) && l.TipoSync == "TELEMETRIA")
+            .OrderByDescending(l => l.IniciadoEn)
+            .Select(l => new { l.DispositivoPosId, l.IniciadoEn, l.DetalleError })
+            .ToListAsync();
+        var telemetriaPorDispositivo = ultimaTelemetria
+            .GroupBy(l => l.DispositivoPosId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        return dispositivos.Select(d =>
+        {
+            var cola = enColaPorDispositivo.TryGetValue(d.Id, out var filas) ? filas : new List<PosVentaPendiente>();
+            var pendienteMasAntiguo = cola.FirstOrDefault();
+            var ultimoErrorServidor = cola.Where(p => p.Estado == "ERROR" && !string.IsNullOrWhiteSpace(p.MensajeError))
+                .OrderByDescending(p => p.FechaRecibidoServidor)
+                .Select(p => p.MensajeError)
+                .FirstOrDefault();
+
+            int? terminalVentasPendientes = null, terminalVentasConError = null,
+                terminalInventarioPendientes = null, terminalInventarioConError = null,
+                terminalAntiguedadMin = null;
+            string? terminalUltimoError = null;
+            DateTimeOffset? telemetriaEn = null;
+
+            if (telemetriaPorDispositivo.TryGetValue(d.Id, out var telemetria) && !string.IsNullOrWhiteSpace(telemetria.DetalleError))
+            {
+                telemetriaEn = telemetria.IniciadoEn;
+                try
+                {
+                    using var doc = JsonDocument.Parse(telemetria.DetalleError);
+                    var raiz = doc.RootElement;
+                    int? Numero(string nombre) =>
+                        raiz.TryGetProperty(nombre, out var valor) && valor.ValueKind == JsonValueKind.Number && valor.TryGetInt32(out var n)
+                            ? n : null;
+                    terminalVentasPendientes = Numero("ventasPendientes");
+                    terminalVentasConError = Numero("ventasConError");
+                    terminalInventarioPendientes = Numero("inventarioPendientes");
+                    terminalInventarioConError = Numero("inventarioConError");
+                    terminalAntiguedadMin = Numero("antiguedadPendienteMasAntiguaMin");
+                    if (raiz.TryGetProperty("ultimoError", out var ultimoError) && ultimoError.ValueKind == JsonValueKind.String)
+                        terminalUltimoError = ultimoError.GetString();
+                }
+                catch (JsonException) { /* reporte ilegible: se muestra sin telemetría */ }
+            }
+
+            return new SaludSyncDispositivoDto
+            {
+                DispositivoPosId = d.Id,
+                Codigo = d.Codigo,
+                Nombre = d.Nombre,
+                Estado = d.Estado,
+                UltimaSincronizacion = d.UltimaSincronizacion,
+                ServidorPendientes = cola.Count(p => p.Estado == "PENDIENTE"),
+                ServidorConError = cola.Count(p => p.Estado == "ERROR"),
+                ServidorAntiguedadMin = pendienteMasAntiguo is null
+                    ? null
+                    : Math.Max(0, (int)(ahora - pendienteMasAntiguo.FechaRecibidoServidor).TotalMinutes),
+                ServidorUltimoError = ultimoErrorServidor,
+                TelemetriaEn = telemetriaEn,
+                TerminalVentasPendientes = terminalVentasPendientes,
+                TerminalVentasConError = terminalVentasConError,
+                TerminalInventarioPendientes = terminalInventarioPendientes,
+                TerminalInventarioConError = terminalInventarioConError,
+                TerminalAntiguedadMin = terminalAntiguedadMin,
+                TerminalUltimoError = terminalUltimoError
+            };
+        }).ToList();
     }
 
     public async Task<IEnumerable<SesionCajaPo>> GetSessionsAsync()

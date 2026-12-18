@@ -3264,7 +3264,7 @@ public partial class AppDbContext : DbContext
                 .HasColumnName("id");
             entity.Property(e => e.DetalleError).HasColumnName("detalle_error");
             entity.Property(e => e.Direccion)
-                .HasMaxLength(10)
+                .HasMaxLength(15)
                 .HasColumnName("direccion");
             entity.Property(e => e.DispositivoPosId).HasColumnName("dispositivo_pos_id");
             entity.Property(e => e.Estado)

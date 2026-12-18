@@ -1209,7 +1209,7 @@ CREATE TABLE [integracion].[pos_sync_log](
 	[id] [uniqueidentifier] NOT NULL,
 	[dispositivo_pos_id] [uniqueidentifier] NOT NULL,
 	[tipo_sync] [nvarchar](20) NOT NULL,
-	[direccion] [nvarchar](10) NOT NULL,
+	[direccion] [nvarchar](15) NOT NULL,
 	[registros_procesados] [int] NOT NULL,
 	[estado] [nvarchar](15) NOT NULL,
 	[detalle_error] [nvarchar](max) NULL,
@@ -4325,7 +4325,7 @@ ALTER TABLE [integracion].[pos_sync_log]  WITH CHECK ADD CHECK  (([direccion]='P
 GO
 ALTER TABLE [integracion].[pos_sync_log]  WITH CHECK ADD CHECK  (([estado]='FALLIDO' OR [estado]='COMPLETADO' OR [estado]='EN_PROGRESO'))
 GO
-ALTER TABLE [integracion].[pos_sync_log]  WITH CHECK ADD CHECK  (([tipo_sync]='COMPLETA' OR [tipo_sync]='VENTAS_SUBIDA' OR [tipo_sync]='EXISTENCIAS' OR [tipo_sync]='PRECIOS' OR [tipo_sync]='CATALOGO'))
+ALTER TABLE [integracion].[pos_sync_log]  WITH CHECK ADD CHECK  (([tipo_sync]='COMPLETA' OR [tipo_sync]='VENTAS_SUBIDA' OR [tipo_sync]='EXISTENCIAS' OR [tipo_sync]='PRECIOS' OR [tipo_sync]='CATALOGO' OR [tipo_sync]='TELEMETRIA'))
 GO
 ALTER TABLE [integracion].[pos_venta_pendiente]  WITH CHECK ADD CHECK  (([estado]='DUPLICADO' OR [estado]='ERROR' OR [estado]='PROCESADO' OR [estado]='PENDIENTE'))
 GO
