@@ -116,12 +116,20 @@
                             <h1 class="display-5 fw-bold text-primary mb-0" id="labelTotal">0.00</h1>
                         </div>
 
-                        <div class="bg-light-subtle rounded-3 p-4 mt-4 border border-dashed">
+                        <div class="payment-terminal rounded-3 p-4 mt-4">
                             <h6 class="tiny fw-bold text-uppercase text-muted mb-3"><i class="ti ti-cash me-1"></i>Cobro en Punto de Venta</h6>
                             <div class="mb-2">
                                 <label class="form-label small fw-bold">Efectivo Recibido</label>
                                 <input type="number" name="Invoice.FormaPagoVenta[0].Monto" id="pagoMonto" class="form-control form-control-lg text-end fw-bold text-success" value="0.00" step="0.01" oninput="calculateTotals()" />
-                                <input type="hidden" name="Invoice.FormaPagoVenta[0].FormaPago" value="EFECTIVO" />
+                            </div>
+                            <div class="mb-3">
+                                <label for="pagoForma" class="form-label small fw-bold">Forma de pago</label>
+                                <select id="pagoForma" class="form-select form-select-lg">
+                                    <option value="EFECTIVO">Efectivo</option>
+                                    <option value="TRANSFERENCIA">Transferencia bancaria</option>
+                                    <option value="TARJETA">Tarjeta</option>
+                                </select>
+                                <input type="hidden" name="Invoice.FormaPagoVenta[0].FormaPago" id="pagoFormaHidden" value="EFECTIVO" />
                             </div>
                             <div id="alertCredito" style="display:none;" class="alert alert-warning border-0 py-2 small mt-3 mb-0">
                                 <i class="ti ti-alert-circle me-1"></i> Se generará saldo en <strong>Cuentas por Cobrar</strong>.
@@ -160,6 +168,25 @@
         #detailsTable .select2-dynamic { max-width: 100%; }
         #detailsTable .btn-icon { min-width: 32px; min-height: 32px; }
         #emptyRow td { white-space: normal; }
+        .payment-terminal {
+            background: var(--theme-card-bg);
+            border: 1px dashed var(--theme-border-color);
+            color: var(--theme-body-color);
+        }
+        .payment-terminal .form-control {
+            background: var(--theme-card-bg);
+            color: var(--theme-heading-color);
+            border-color: var(--theme-border-color);
+        }
+        .payment-terminal .form-control:focus {
+            background: var(--theme-card-bg);
+            color: var(--theme-heading-color);
+        }
+        .payment-terminal .form-select {
+            background-color: var(--theme-card-bg);
+            color: var(--theme-heading-color);
+            border-color: var(--theme-border-color);
+        }
     </style>
 }
 
@@ -376,6 +403,9 @@
             $('#Invoice_ClienteId').on('change', function() {
                 calculateTotals();
                 refrescarPreciosPorCliente();
+            });
+            $('#pagoForma').on('change', function() {
+                $('#pagoFormaHidden').val($(this).val());
             });
             window.SubmitAjaxForm('invoiceForm');
             document.getElementById('invoiceForm').addEventListener('submit', function() {

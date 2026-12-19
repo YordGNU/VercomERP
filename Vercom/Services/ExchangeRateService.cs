@@ -20,7 +20,7 @@ public sealed record ExchangeRateResult
 
 public sealed class ExchangeRateService : IExchangeRateService
 {
-    private const string CacheKey = "bcc:floating-rates";
+    private const string CacheKey = "bcc:floating-rates:segment-iii";
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(15);
 
     private readonly IHttpClientFactory _httpClientFactory;
@@ -89,17 +89,17 @@ public sealed class ExchangeRateService : IExchangeRateService
 
                 if (string.Equals(code, "USD", StringComparison.OrdinalIgnoreCase))
                 {
-                    usd = GetDecimal("tasaPublica");
+                    usd = GetDecimal("tasaEspecial");
                     officialUsd = GetDecimal("tasaOficial");
                 }
                 else if (string.Equals(code, "EUR", StringComparison.OrdinalIgnoreCase))
                 {
-                    eur = GetDecimal("tasaPublica");
+                    eur = GetDecimal("tasaEspecial");
                 }
             }
 
             if (usd is null)
-                throw new InvalidDataException("La API del BCC no devolvió la tasa pública USD.");
+                throw new InvalidDataException("La API del BCC no devolvió la tasa especial USD del segmento III.");
 
             var result = new ExchangeRateResult
             {

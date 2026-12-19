@@ -17,8 +17,8 @@ public sealed class ExchangeRateServiceTests
         var factory = CreateFactory(HttpStatusCode.OK,
             """
             {"tasas":[
-              {"codigoMoneda":"EUR","tasaPublica":128.088,"tasaOficial":25.6176,"fechaDia":"2026-12-17T00:00:00.000Z"},
-              {"codigoMoneda":"USD","tasaPublica":120,"tasaOficial":24,"fechaDia":"2026-12-17T00:00:00.000Z"}
+              {"codigoMoneda":"EUR","tasaEspecial":989.4798,"tasaOficial":25.6176,"tasaPublica":128.088,"fechaDia":"2026-12-17T00:00:00.000Z"},
+              {"codigoMoneda":"USD","tasaEspecial":927,"tasaOficial":24,"tasaPublica":120,"fechaDia":"2026-12-17T00:00:00.000Z"}
             ]}
             """);
 
@@ -27,8 +27,8 @@ public sealed class ExchangeRateServiceTests
         var result = await service.GetCubaFloatingRatesAsync();
 
         Assert.True(result.IsAvailable);
-        Assert.Equal(120m, result.UsdCup);
-        Assert.Equal(128.088m, result.EurCup);
+        Assert.Equal(927m, result.UsdCup);
+        Assert.Equal(989.4798m, result.EurCup);
         Assert.Equal(24m, result.OfficialUsdCup);
         Assert.Equal(new DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero), result.EffectiveDate);
     }
