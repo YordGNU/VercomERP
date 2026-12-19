@@ -136,6 +136,14 @@ public sealed class PosSincronizacionService
 
     public async Task MarcarPendienteErrorAsync(Guid deviceId, string idempotencyKey, string mensaje, CancellationToken cancellationToken)
     {
+        // P2 (carrera trabajador-vs-API): la instancia trackeada puede traer el estado
+        // anterior a que la otra transaccion marcara PROCESADO; sin desadjuntarla, la
+        // guarda de abajo pasa con el valor viejo y se sobrescribe PROCESADO con ERROR
+        // aunque la factura ya exista. Se desadjunta y se relee el estado real.
+        foreach (var entrada in _db.ChangeTracker.Entries<PosVentaPendiente>()
+            .Where(e => e.Entity.DispositivoPosId == deviceId && e.Entity.IdempotencyKey == idempotencyKey).ToList())
+            entrada.State = EntityState.Detached;
+
         var pending = await _db.PosVentaPendientes.FirstOrDefaultAsync(x => x.DispositivoPosId == deviceId && x.IdempotencyKey == idempotencyKey, cancellationToken);
         if (pending is null || pending.Estado != "PENDIENTE") return;
         pending.Estado = "ERROR";
