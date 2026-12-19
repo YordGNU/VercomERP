@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -487,6 +488,25 @@ public sealed class PosSincronizacionService
             return (null, $"Existencia insuficiente: {detalle}.", false);
         }
 
+        // P1.3: auditoría de precio — se factura lo cobrado siempre; si el precio enviado
+        // se aleja del de catálogo más que la tolerancia configurada, queda el rastro en
+        // una notificación (nunca es motivo de rechazo).
+        var toleranciaPrecioPct = await ToleranciaPrecioPctAsync(data.EntidadId);
+        var preciosCatalogo = await PreciosCatalogoAsync(data.EntidadId, products, cancellationToken);
+        var desviacionesPrecio = new List<string>();
+        foreach (var grupo in data.Lineas.GroupBy(x => x.ProductoId))
+        {
+            if (!preciosCatalogo.TryGetValue(grupo.Key, out var precioCatalogo) || precioCatalogo <= 0) continue;
+            var enviado = grupo.First().PrecioUnitario;
+            var desviacionPct = Math.Abs(enviado - precioCatalogo) * 100m / precioCatalogo;
+            if (desviacionPct > toleranciaPrecioPct)
+            {
+                var producto = products[grupo.Key];
+                desviacionesPrecio.Add(
+                    $"{producto.Nombre} ({producto.Codigo}): cobrado {enviado:0.00}, catálogo {precioCatalogo:0.00} ({desviacionPct:0.#}%)");
+            }
+        }
+
         var sinFilaStock = new HashSet<Guid>();
         if (permiteSobregiro)
         {
@@ -717,6 +737,16 @@ public sealed class PosSincronizacionService
                 data.Serie, data.NumeroFactura, detalle);
             await _notifications.NotifyEntityAsync(data.EntidadId, "venta_sin_existencia",
                 $"Venta POS {data.Serie}-{data.NumeroFactura} facturada con existencia en negativo: {detalle}.",
+                "warning");
+        }
+
+        if (desviacionesPrecio.Count > 0)
+        {
+            var detalle = string.Join("; ", desviacionesPrecio);
+            _logger.LogWarning("Venta POS {Serie}-{Numero} facturada con precio fuera de catálogo: {Detalle}",
+                data.Serie, data.NumeroFactura, detalle);
+            await _notifications.NotifyEntityAsync(data.EntidadId, "precio_fuera_de_catalogo",
+                $"Venta POS {data.Serie}-{data.NumeroFactura} facturada con precio fuera de catálogo: {detalle}.",
                 "warning");
         }
 
@@ -1139,6 +1169,48 @@ public sealed class PosSincronizacionService
         if (string.IsNullOrWhiteSpace(valor)) return true;
         var normalizado = valor.Trim().ToLowerInvariant();
         return normalizado is not ("false" or "0" or "no" or "falso");
+    }
+
+    // P1.3: tolerancia en % sobre el precio de catálogo para auditar (parámetro
+    // POS_TOLERANCIA_PRECIO_PCT; ausente/inválido = 0, cualquier desviación se registra).
+    private async Task<decimal> ToleranciaPrecioPctAsync(Guid entidadId)
+    {
+        var valor = await _parametros.ObtenerValorVigenteAsync(entidadId, "POS_TOLERANCIA_PRECIO_PCT");
+        if (string.IsNullOrWhiteSpace(valor)) return 0m;
+        return decimal.TryParse(valor.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var pct) && pct >= 0
+            ? pct
+            : 0m;
+    }
+
+    // Precio de catálogo por producto: el plano (`precio_venta_actual`) y, si está vacío,
+    // la lista de precios vigente (mismo respaldo que el catálogo del terminal).
+    private async Task<Dictionary<Guid, decimal>> PreciosCatalogoAsync(
+        Guid entidadId, Dictionary<Guid, Producto> products, CancellationToken cancellationToken)
+    {
+        var resultado = products
+            .Where(kv => kv.Value.PrecioVentaActual is > 0)
+            .ToDictionary(kv => kv.Key, kv => kv.Value.PrecioVentaActual!.Value);
+
+        var sinPrecio = products.Keys.Where(id => !resultado.ContainsKey(id)).ToList();
+        if (sinPrecio.Count == 0) return resultado;
+
+        var hoy = DateOnly.FromDateTime(DateTime.Now);
+        var listaId = await _db.ListaPrecios.IgnoreQueryFilters().AsNoTracking()
+            .Where(l => l.EntidadId == entidadId && l.Activa
+                        && l.VigenteDesde <= hoy && (l.VigenteHasta == null || l.VigenteHasta >= hoy))
+            .OrderByDescending(l => l.VigenteDesde)
+            .Select(l => (Guid?)l.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (listaId is null) return resultado;
+
+        var precios = await _db.ListaPrecioDetalles.IgnoreQueryFilters().AsNoTracking()
+            .Where(d => d.ListaPrecioId == listaId.Value && d.Precio > 0 && sinPrecio.Contains(d.ProductoId))
+            .Select(d => new { d.ProductoId, d.Precio })
+            .ToListAsync(cancellationToken);
+        foreach (var detalle in precios)
+            resultado[detalle.ProductoId] = detalle.Precio;
+
+        return resultado;
     }
 
     private static string? Validate(VentaPosPayload? sale)
