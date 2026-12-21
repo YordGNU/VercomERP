@@ -330,54 +330,80 @@ public class PosService : IPosService
             .FirstOrDefaultAsync(m => m.Id == id);
     }
 
+    /// <summary>
+    /// Cierre web con la misma conciliación que el API POS (P1.4): el sistema se recalcula
+    /// desde los pagos de las facturas de la sesión (`TotalesSesionPos`), no desde los
+    /// contadores acumulados. Reintentar con el mismo declarado es idempotente.
+    /// </summary>
     public async Task<(bool Succeeded, string Message)> CloseSessionAsync(Guid sessionId, decimal declaredAmount, string notes, Guid supervisorId)
     {
         if (declaredAmount < 0) return (false, "El monto de cierre no puede ser negativo.");
-        var session = await _context.SesionCajaPos
-            .Include(s => s.DispositivoPos)
-            .FirstOrDefaultAsync(s => s.Id == sessionId);
-        if (session == null || session.Estado != "ABIERTA") return (false, "Sesión no válida.");
 
-        // El arqueo de sistema es MONTO DE APERTURA + EFECTIVO VENDIDO (mismo criterio del API de cierre POS).
-        session.MontoCierreSistema = session.MontoApertura + session.TotalEfectivo;
-        session.FechaCierre = DateTimeOffset.UtcNow;
-        session.MontoCierreDeclarado = declaredAmount;
-        session.ObservacionesCierre = notes;
-        session.SupervisorConciliacionId = supervisorId;
-
-        var diferencia = (declaredAmount - (session.MontoCierreSistema ?? 0m));
-        if (diferencia != 0)
+        var ownsTransaction = _context.Database.CurrentTransaction == null;
+        await using var transaction = ownsTransaction
+            ? await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable)
+            : null;
+        try
         {
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-            try
+            var session = await _context.SesionCajaPos
+                .Include(s => s.DispositivoPos)
+                .FirstOrDefaultAsync(s => s.Id == sessionId);
+            if (session == null) return (false, "Sesión no válida.");
+
+            if (session.Estado == "CERRADA")
+            {
+                return session.MontoCierreDeclarado == declaredAmount
+                    ? (true, "Sesión cerrada y conciliada.")
+                    : (false, "La sesión ya fue cerrada con otro monto declarado.");
+            }
+            if (session.Estado != "ABIERTA") return (false, "Sesión no válida.");
+
+            var hayPendientes = await _context.PosVentaPendientes
+                .AnyAsync(x => x.SesionCajaPosId == session.Id && x.Estado == "PENDIENTE");
+            if (hayPendientes)
+                return (false, "No se puede cerrar la caja con ventas pendientes de procesar.");
+
+            var (totalVentas, totalEfectivo, totalTransfermovil, totalEnzona, totalOtros, cantidadFacturas, ajusteCaja)
+                = await TotalesSesionPos.RecalcularAsync(_context, session.Id, default);
+
+            session.TotalVentas = totalVentas;
+            session.TotalEfectivo = totalEfectivo;
+            session.TotalTransfermovil = totalTransfermovil;
+            session.TotalEnzona = totalEnzona;
+            session.TotalOtrosMedios = totalOtros;
+            session.CantidadFacturas = cantidadFacturas;
+            session.MontoCierreSistema = session.MontoApertura + totalEfectivo + ajusteCaja;
+            session.FechaCierre = DateTimeOffset.UtcNow;
+            session.MontoCierreDeclarado = declaredAmount;
+            session.ObservacionesCierre = notes;
+            session.SupervisorConciliacionId = supervisorId;
+
+            var diferencia = declaredAmount - session.MontoCierreSistema.Value;
+            if (diferencia != 0)
             {
                 var res = await _arqueo.ContabilizarAsync(session.Id, session.CajaId, session.CajeroId, diferencia, session.FechaCierre, default);
                 if (!res.Succeeded || res.Entry is null)
                 {
-                    await transaction.RollbackAsync();
+                    if (ownsTransaction) await transaction!.RollbackAsync();
                     return (false, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.");
                 }
                 session.AsientoCierreId = res.Entry.Id;
-                session.Estado = "CERRADA";
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
             }
-            catch
-            {
-                await transaction.RollbackAsync();
-                return (false, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.");
-            }
-        }
-        else
-        {
+
             session.Estado = "CERRADA";
             await _context.SaveChangesAsync();
+            if (ownsTransaction) await transaction!.CommitAsync();
+
+            await _notifications.NotifyEntityAsync(session.DispositivoPos.EntidadId, "Sesión de caja cerrada",
+                $"{session.DispositivoPos.Nombre} cerró la sesión: {session.TotalVentas:N2} en ventas, {session.CantidadFacturas} facturas, diferencia de arqueo {diferencia:N2}.", "info");
+
+            return (true, "Sesión cerrada y conciliada.");
         }
-
-        await _notifications.NotifyEntityAsync(session.DispositivoPos.EntidadId, "Sesión de caja cerrada",
-            $"{session.DispositivoPos.Nombre} cerró la sesión: {session.TotalVentas:N2} en ventas, {session.CantidadFacturas} facturas, diferencia de arqueo {session.DiferenciaArqueo:N2}.", "info");
-
-        return (true, "Sesión cerrada y conciliada.");
+        catch
+        {
+            if (ownsTransaction) await transaction!.RollbackAsync();
+            return (false, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.");
+        }
     }
 
     public async Task<IEnumerable<PosVentaPendiente>> GetPendingSalesAsync()

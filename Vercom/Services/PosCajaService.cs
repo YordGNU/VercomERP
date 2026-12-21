@@ -115,7 +115,7 @@ public sealed class PosCajaService
             if (pendientes) return (null, "No se puede cerrar la caja con ventas pendientes de procesar.", true);
 
             var (totalVentas, totalEfectivo, totalTransfermovil, totalEnzona, totalOtros, cantidadFacturas, ajusteCaja)
-                = await RecalcularTotalesAsync(session.Id, cancellationToken);
+                = await TotalesSesionPos.RecalcularAsync(_db, session.Id, cancellationToken);
 
             session.FechaCierre = DateTimeOffset.UtcNow;
             session.MontoCierreDeclarado = request.MontoCierreDeclarado;
@@ -153,48 +153,6 @@ public sealed class PosCajaService
         }
     }
 
-    /// <summary>
-    /// Recálculo conciliado desde las fuentes: pagos de las facturas EMITIDAS de la sesión
-    /// (mismo criterio que los contadores al procesar: efectivo neto de vuelto) y movimientos
-    /// de caja de la sesión (INGRESO/ENTRADA suman, RETIRO/SALIDA restan; la tabla hoy no
-    /// tiene escritores, así que el ajuste es 0 hasta que existan).
-    /// </summary>
-    private async Task<(decimal TotalVentas, decimal TotalEfectivo, decimal TotalTransfermovil, decimal TotalEnzona, decimal TotalOtros, int CantidadFacturas, decimal AjusteCaja)> RecalcularTotalesAsync(Guid sesionId, CancellationToken cancellationToken)
-    {
-        var facturas = await _db.FacturaVenta.AsNoTracking()
-            .Where(f => f.SesionCajaPosId == sesionId && f.Estado == "EMITIDA")
-            .Select(f => new { f.Id, f.Total })
-            .ToListAsync(cancellationToken);
-        var facturaIds = facturas.Select(f => f.Id).ToList();
-
-        var pagos = facturaIds.Count == 0
-            ? new List<FormaPagoVentum>()
-            : await _db.FormaPagoVenta.AsNoTracking()
-                .Where(p => facturaIds.Contains(p.FacturaId))
-                .ToListAsync(cancellationToken);
-
-        decimal Neto(FormaPagoVentum pago) =>
-            pago.FormaPago == "EFECTIVO" ? pago.Monto - (pago.VueltoEntregado ?? 0m) : pago.Monto;
-
-        var movimientosCaja = await _db.MovimientoCajaPos.AsNoTracking()
-            .Where(m => m.SesionCajaPosId == sesionId)
-            .ToListAsync(cancellationToken);
-        var ajusteCaja = movimientosCaja.Sum(m => (m.Tipo ?? string.Empty).Trim().ToUpperInvariant() switch
-        {
-            "INGRESO" or "ENTRADA" => m.Monto,
-            "RETIRO" or "SALIDA" => -m.Monto,
-            _ => 0m
-        });
-
-        return (
-            facturas.Sum(f => f.Total),
-            pagos.Where(p => p.FormaPago == "EFECTIVO").Sum(Neto),
-            pagos.Where(p => p.FormaPago == "TRANSFERMOVIL").Sum(p => p.Monto),
-            pagos.Where(p => p.FormaPago == "ENZONA").Sum(p => p.Monto),
-            pagos.Where(p => p.FormaPago is not "EFECTIVO" and not "TRANSFERMOVIL" and not "ENZONA").Sum(p => p.Monto),
-            facturas.Count,
-            ajusteCaja);
-    }
 
     // Cierra la sesión y contabiliza la diferencia de arqueo de forma atómica: la transacción
     // externa hace que el asiento (CreateEntryAsync reusa la transacción activa), el enlace
