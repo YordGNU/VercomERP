@@ -377,6 +377,8 @@ public sealed class ProductoCreadoPosDto
     public Guid UuidLocal { get; init; }
     public string Codigo { get; init; } = string.Empty;
     public bool Duplicado { get; init; }
+    /// <summary>True cuando el uuidLocal ya existía y el alta actualizó sus datos (edición remota).</summary>
+    public bool Actualizado { get; init; }
 }
 
 /// <summary>

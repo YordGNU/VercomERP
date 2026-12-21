@@ -79,7 +79,50 @@ public sealed class PosInventarioService
         {
             if (existente.EntidadId != entidadId)
                 return (null, "Ya existe un producto con ese identificador en otra entidad.", true, false);
-            return (MapProducto(existente, duplicado: true), null, false, true);
+
+            // Edición remota: el mismo uuidLocal con datos nuevos actualiza el producto
+            // (el terminal lo reenvía cuando edita datos maestros en local). Un código
+            // que ya pertenece a otro producto sigue siendo 409.
+            if (!string.Equals(existente.Codigo, codigo, StringComparison.Ordinal))
+            {
+                var otroConCodigo = await _db.Productos.IgnoreQueryFilters().AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.EntidadId == entidadId && x.Codigo == codigo && x.Id != request.UuidLocal, cancellationToken);
+                if (otroConCodigo is not null)
+                    return (null,
+                        $"Ya existe un producto con el código '{codigo}' en esta entidad ({otroConCodigo.Nombre}, id {otroConCodigo.Id}).",
+                        true, false);
+            }
+
+            var aActualizar = await _db.Productos.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(x => x.Id == request.UuidLocal, cancellationToken);
+            if (aActualizar is null)
+                return (MapProducto(existente, duplicado: true), null, false, true);
+
+            aActualizar.Codigo = codigo;
+            aActualizar.CodigoBarras = string.IsNullOrWhiteSpace(request.CodigoBarras) ? null : request.CodigoBarras.Trim();
+            aActualizar.Nombre = nombre;
+            aActualizar.Descripcion = string.IsNullOrWhiteSpace(request.Descripcion) ? null : request.Descripcion.Trim();
+            aActualizar.UnidadMedidaId = await ResolverUnidadAsync(request, cancellationToken);
+            aActualizar.Tipo = tipo;
+            aActualizar.PrecioVentaActual = request.Precio;
+            if (request.Activo is { } activo) aActualizar.Activo = activo;
+            aActualizar.ActualizadoEn = DateTimeOffset.UtcNow;
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+                return (MapProducto(aActualizar, duplicado: true, actualizado: true), null, false, true);
+            }
+            catch (DbUpdateException)
+            {
+                _db.Entry(aActualizar).State = EntityState.Detached;
+                var otroConCodigo = await _db.Productos.IgnoreQueryFilters().AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.EntidadId == entidadId && x.Codigo == codigo && x.Id != request.UuidLocal, cancellationToken);
+                if (otroConCodigo is not null)
+                    return (null,
+                        $"Ya existe un producto con el código '{codigo}' en esta entidad ({otroConCodigo.Nombre}, id {otroConCodigo.Id}).",
+                        true, false);
+                return (null, "No se pudo actualizar el producto.", false, false);
+            }
         }
 
         var porCodigo = await _db.Productos.IgnoreQueryFilters().AsNoTracking()
@@ -169,13 +212,14 @@ public sealed class PosInventarioService
             .FirstOrDefaultAsync(cancellationToken) ?? 1;
     }
 
-    private static ProductoCreadoPosDto MapProducto(Producto producto, bool duplicado) => new()
+    private static ProductoCreadoPosDto MapProducto(Producto producto, bool duplicado, bool actualizado = false) => new()
     {
         Id = producto.Id,
         ServerId = producto.Id,
         UuidLocal = producto.Id,
         Codigo = producto.Codigo,
-        Duplicado = duplicado
+        Duplicado = duplicado,
+        Actualizado = actualizado
     };
 
     // ─── Movimientos de inventario ────────────────────────────────────────────
