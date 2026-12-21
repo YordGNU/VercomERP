@@ -236,8 +236,13 @@ public sealed class PosInventarioService
 
         var esSalida = codigoServidor == "AJUSTE_NEGATIVO";
         var tipoMovimientoId = await _inventory.EnsureMovementTypeAsync(codigoServidor);
-        var fecha = request.Fecha is { } f && f != default ? f : DateTimeOffset.UtcNow;
         var ahora = DateTimeOffset.UtcNow;
+        var fechaEnviada = request.Fecha is { } f && f != default ? f : ahora;
+        var (fecha, fechaClampada) = PosFechaGuard.Aplicar(fechaEnviada, ahora);
+        if (fechaClampada)
+            _logger.LogWarning(
+                "POS inventario: fecha del movimiento {Movimiento} fuera de rango (enviada {Enviada}); se usa la hora del servidor.",
+                request.UuidLocal, fechaEnviada);
 
         var ownsTransaction = _db.Database.CurrentTransaction == null;
         var transaction = ownsTransaction

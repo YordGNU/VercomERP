@@ -593,7 +593,12 @@ public sealed class PosSincronizacionService
         var now = DateTimeOffset.UtcNow;
         var invoiceId = Guid.NewGuid();
         var movementId = Guid.NewGuid();
-        var facturaFecha = data.Fecha == default ? pending.FechaVentaLocal : data.Fecha;
+        var fechaEnviada = data.Fecha == default ? pending.FechaVentaLocal : data.Fecha;
+        var (facturaFecha, fechaClampada) = PosFechaGuard.Aplicar(fechaEnviada, pending.FechaRecibidoServidor);
+        if (fechaClampada)
+            _logger.LogWarning(
+                "POS: fecha de la venta {Serie}-{Numero} fuera de rango (enviada {Enviada}, recibida {Recibida}); se usa la hora del servidor.",
+                data.Serie, data.NumeroFactura, fechaEnviada, pending.FechaRecibidoServidor);
 
         var invoice = new FacturaVentum
         {
