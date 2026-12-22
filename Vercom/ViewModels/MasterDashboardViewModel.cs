@@ -1,4 +1,5 @@
 using VERCOM.Models;
+using VERCOM.Services;
 
 namespace VERCOM.ViewModels;
 
@@ -20,4 +21,5 @@ public class MasterDashboardViewModel
     public List<ExistenciaLote> AlertasVencimiento { get; set; } = new();
     public List<TopEntidadItem> TopEntidades { get; set; } = new();
     public List<PosSesionItem> SesionesPos { get; set; } = new();
+    public ExchangeRateResult? TasaCambio { get; set; }
 }

@@ -10,7 +10,7 @@ Se ha realizado una revisión exhaustiva del estado actual del sistema VERCOM El
 | **Módulo 1** | Contabilidad y Finanzas | ✅ Completado | 100% |
 | **Módulo 2** | Recursos Humanos y Nómina | ✅ Completado | 100% |
 | **Módulo 3** | Inventario y Almacén | ✅ Completado | 100% |
-| **Módulo 4** | Producción y Manufactura | ✅ Completado | 100% |
+| **Módulo 4** | Producción y Manufactura | 🔄 En desarrollo | 84% estimado |
 | **Módulo 5** | Compras y Ventas | ✅ Completado | 100% |
 | **Módulo 6** | Reportes e Inteligencia | ✅ Completado | 100% |
 
@@ -37,8 +37,12 @@ Se ha realizado una revisión exhaustiva del estado actual del sistema VERCOM El
 - **Novedad Técnica:** Se superó el plan inicial implementando **Gestión por Lotes y Vencimientos**, además del reporte de **Kardex** por producto.
 
 ### Módulo 4: Producción (Metodología MFP)
-- **RF-40 (Fichas de Costo):** Implementadas con el desglose metodológico oficial (MP + MO + GIF).
-- **RF-43 (Desviaciones):** El reporte de cierre de producción calcula automáticamente la eficiencia del consumo.
+- **RF-40:** Fichas de costo versionadas, aprobadas y generables desde BOM con parámetros MO/GIF.
+- **RF-41:** BOM, órdenes, consumo real, cancelación, reversión y generación desde plan aprobada están implementadas y cubiertas parcialmente por 15 pruebas SQL de Producción.
+- **RF-42:** Consumo, entrada de PT, asientos de conversión/WIP y reversión están integrados; falta certificar la configuración contable de todas las entidades.
+- **RF-43:** Desviaciones MP/MO/GIF se calculan y revierten en pruebas SQL; falta reconciliación financiera periódica con datos reales.
+- **Complementarios:** Planes, mermas, mantenimiento contabilizado y generación de órdenes forman un flujo funcional. Faltan validar costos reales y casos contables por entidad.
+- **Estimación funcional ponderada:** 84%. Ver criterios, pesos y pendientes en [Docs/PRODUCCION-TESTING.md](Docs/PRODUCCION-TESTING.md). La suite completa contiene 126 pruebas; las transacciones contables reales siguen requiriendo SQL Server.
 
 ### Módulo 5: Comercial
 - **RF-50 (Contratos):** Los contratos económicos son obligatorios para ventas mayoristas y el sistema bloquea operaciones fuera de contrato.
@@ -59,4 +63,4 @@ Se ha realizado una revisión exhaustiva del estado actual del sistema VERCOM El
 > **Blindaje Multi-Entidad:** El ERP es ahora capaz de alojar múltiples S.U.R.L. de forma aislada y segura, con un Administrador Maestro que posee visión total (Omnipresencia), cumpliendo con el modelo de negocio escalable.
 
 ## Recomendación Final
-El plan de desarrollo se considera **FINALIZADO** en su etapa de construcción. El sistema está listo para pasar a la fase de **Despliegue y Pruebas de Campo**.
+El porcentaje de completamiento no debe declararse 100% basándose solo en pantallas o compilación. Producción se estima en **84% funcional** y requiere cerrar los pendientes contables por entidad y mantener la validación SQL end-to-end antes de pruebas de campo.

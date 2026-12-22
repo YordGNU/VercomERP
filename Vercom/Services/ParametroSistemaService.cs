@@ -22,7 +22,10 @@ public class ParametroSistemaService : IParametroSistemaService
     {
         var targetDate = fecha ?? DateOnly.FromDateTime(DateTime.Today);
 
-        var parametro = await _context.ParametroSistemas
+        // IgnoreQueryFilters: el endpoint anónimo de configuración del terminal (sin token) deja
+        // CurrentEntidadId = Guid.Empty y el filtro global ocultaría los parámetros; el entidadId
+        // ya viene explícito y acotado por el llamador.
+        var parametro = await _context.ParametroSistemas.IgnoreQueryFilters()
             .Where(p => p.EntidadId == entidadId && p.Codigo == codigo)
             .Where(p => p.VigenteDesde <= targetDate && (p.VigenteHasta == null || p.VigenteHasta >= targetDate))
             .OrderByDescending(p => p.VigenteDesde)

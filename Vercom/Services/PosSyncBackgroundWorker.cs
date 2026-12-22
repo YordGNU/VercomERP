@@ -5,6 +5,14 @@ namespace VERCOM.Services;
 
 public class PosSyncBackgroundWorker : BackgroundService
 {
+    // S6: un conflicto que el servicio no puede resolver solo (numeración fuera del
+    // bloque del dispositivo, sin bloque, sesión cerrada...) dejaba la venta PENDIENTE
+    // para siempre, reintentada en cada barrido y bloqueando el cierre de caja en el
+    // servidor. Se reintenta unos barridos por si un administrador lo corrige (asignar
+    // el bloque, crear la fila de existencia) y después se marca ERROR con el motivo,
+    // visible para el operador y sin bloquear el cierre.
+    private const int MaxIntentosPorConflicto = 10;
+
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<PosSyncBackgroundWorker> _logger;
 
@@ -50,17 +58,26 @@ public class PosSyncBackgroundWorker : BackgroundService
 
         foreach (var pending in pendingList)
         {
+            // Un contexto por venta: un intento fallido (interbloqueo, existencia insuficiente)
+            // deja la factura y el movimiento a medio añadir en el ChangeTracker y, al compartir
+            // contexto, las siguientes ventas del lote se rechazarían como "numeración duplicada".
+            using var itemScope = _serviceProvider.CreateScope();
+            var itemContext = itemScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var item = await itemContext.PosVentaPendientes.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(p => p.Id == pending.Id, ct);
+            if (item is null || item.Estado != "PENDIENTE") continue;
+
             try
             {
-                await ProcesarPendienteAsync(context, scope.ServiceProvider, pending, ct);
+                await ProcesarPendienteAsync(itemContext, itemScope.ServiceProvider, item, ct);
             }
             catch (Exception ex)
             {
                 // Una fila venenosa (FK rota, número duplicado, cuenta contable sin resolver...)
                 // no debe abortar el barrido completo: se marca ERROR —visible para el operador
                 // y sin reintento infinito— y el resto del lote sigue procesándose.
-                _logger.LogError(ex, "POS: falló el procesamiento de la venta pendiente {PendienteId}.", pending.Id);
-                await MarcarErrorAsync(context, pending, ex.Message, ct);
+                _logger.LogError(ex, "POS: falló el procesamiento de la venta pendiente {PendienteId}.", item.Id);
+                await MarcarErrorAsync(itemContext, item, ex.Message, ct);
             }
         }
     }
@@ -77,9 +94,24 @@ public class PosSyncBackgroundWorker : BackgroundService
 
         if (result.Conflict)
         {
-            // Carrera entre el worker y el endpoint JWT: la transacción del servicio es
-            // SERIALIZABLE y reintenta 1205; se deja PENDIENTE para el siguiente barrido
-            // en vez de marcarla ERROR.
+            // Conflicto = no facturable ahora mismo. Puede ser transitorio (carrera
+            // worker-vs-API con 1205 agotado) o permanente (fuera de rango, sin bloque,
+            // sesión cerrada): en ambos casos se deja PENDIENTE para el siguiente
+            // barrido contando el intento y conservando el motivo; al agotar los
+            // intentos pasa a ERROR para no bloquear la cola ni el cierre (S6). Sin
+            // motivo (la fila ya salió de PENDIENTE por otra vía) no se toca.
+            if (result.Error is null || pending.Estado != "PENDIENTE") return;
+
+            pending.IntentosProcesamiento++;
+            pending.MensajeError = result.Error;
+            if (pending.IntentosProcesamiento >= MaxIntentosPorConflicto)
+            {
+                pending.Estado = "ERROR";
+                _logger.LogWarning(
+                    "POS: venta pendiente {PendienteId} en ERROR tras {Intentos} intentos por conflicto: {Error}",
+                    pending.Id, pending.IntentosProcesamiento, result.Error);
+            }
+            await context.SaveChangesAsync(ct);
             return;
         }
 
@@ -88,9 +120,12 @@ public class PosSyncBackgroundWorker : BackgroundService
             // El servicio no persiste nada en caso de error de validación; se marca aquí para
             // no reprocesarla sin fin (poison). El reintento del dispositivo por JWT sigue
             // siendo la ruta normal.
-            pending.Estado = "ERROR";
+            if (pending.Estado != "ERROR")
+            {
+                pending.Estado = "ERROR";
+                pending.IntentosProcesamiento++;
+            }
             pending.MensajeError = result.Error;
-            pending.IntentosProcesamiento++;
             await context.SaveChangesAsync(ct);
         }
     }

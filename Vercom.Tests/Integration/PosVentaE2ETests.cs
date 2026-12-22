@@ -15,7 +15,7 @@ namespace Vercom.Tests.Integration;
 /// </summary>
 public class PosVentaE2ETests
 {
-    private static PosSincronizacionService CrearServicio(AppDbContext db, Guid? entidadDelToken = null)
+    private static PosSincronizacionService CrearServicio(AppDbContext db, Guid? entidadDelToken = null, INotificationService? notificaciones = null)
     {
         var provider = new TestEntidadProvider(TestDb.EntidadIdSeed, TestDb.UsuarioIdSeed, isMaster: true);
         var parametros = new ParametroSistemaService(db);
@@ -28,8 +28,24 @@ public class PosVentaE2ETests
             ? new TestEntidadProvider(entidad, TestDb.UsuarioIdSeed)
             : provider;
 
-        return new PosSincronizacionService(db, new NotificacionNula(), inventario, contabilidad, parametros,
-            NullLogger<PosSincronizacionService>.Instance, solicitante);
+        return new PosSincronizacionService(db, notificaciones ?? new NotificacionNula(), inventario, contabilidad, parametros,
+            NullLogger<PosSincronizacionService>.Instance, solicitante, new ConsecutivoService(db));
+    }
+
+    private sealed class NotificacionEspia : INotificationService
+    {
+        public List<(string Titulo, string Mensaje, string Tipo)> Enviadas { get; } = new();
+
+        public Task NotifyEntityAsync(Guid entidadId, string title, string message, string type = "info")
+        {
+            Enviadas.Add((title, message, type));
+            return Task.CompletedTask;
+        }
+
+        public Task NotifyUserAsync(Guid userId, string title, string message, string type = "info") => Task.CompletedTask;
+        public Task NotifyMasterAsync(string title, string message, string type = "warning") => Task.CompletedTask;
+        public Task EnqueueEventAsync(string eventName, object payload, Guid? entidadId = null) => Task.CompletedTask;
+        public Task<int> ProcessPendingWebhooksAsync(int batchSize = 10) => Task.FromResult(0);
     }
 
     [DbFact(RequiereDatosBase = true)]
@@ -173,7 +189,7 @@ public class PosVentaE2ETests
     }
 
     [DbFact(RequiereDatosBase = true)]
-    public async Task LosPagosQueNoCuadranConElTotalSeRechazanSinFacturar()
+    public async Task LosPagosQueNoCuadranConElTotalSeRechazanAlRecibirSinEncolarNiFacturar()
     {
         await using var db = TestDb.Create();
         await using var tx = await db.Database.BeginTransactionAsync();
@@ -182,21 +198,90 @@ public class PosVentaE2ETests
         var ctx = await PosVentaFixture.PrepararAsync(db, sesion);
         var servicio = CrearServicio(db);
 
-        // Total real 200 (2 x 100) pero se declara un pago de 150.
+        // Total real 200 (2 x 100) pero se declara un pago de 150. Antes quedaba PENDIENTE y
+        // bloqueaba el cierre hasta que el barrido la marcaba ERROR; ahora se rechaza al recibir.
         var request = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m, montoPago: 150m);
-        await servicio.RecibirAsync(request, CancellationToken.None);
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
 
-        var (result, error, conflict) = await servicio.ProcesarAsync(
-            sesion.DispositivoPosId, request.IdempotencyKey, CancellationToken.None);
-
-        Assert.Null(result);
-        Assert.NotNull(error);
-        Assert.False(conflict);
-        Assert.Contains("pagos", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(recibida.Result);
+        Assert.NotNull(recibida.Error);
+        Assert.Contains("pagos", recibida.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, await db.PosVentaPendientes.AsNoTracking()
+            .CountAsync(p => p.IdempotencyKey == request.IdempotencyKey));
         Assert.Equal(0, await db.FacturaVenta.AsNoTracking().CountAsync(f => f.Serie == ctx.Serie));
 
-        var pendiente = await db.PosVentaPendientes.AsNoTracking().FirstAsync(p => p.IdempotencyKey == request.IdempotencyKey);
-        Assert.Equal("PENDIENTE", pendiente.Estado);
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task UnaVentaDeImporteCeroSeRechazaAlRecibir()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db);
+        var ctx = await PosVentaFixture.PrepararAsync(db, sesion);
+        var servicio = CrearServicio(db);
+
+        // Descuento del 100%: el total es 0 y no debe llegar a la cola.
+        var request = PosVentaFixture.Request(sesion, ctx, cantidad: 1m, precioUnitario: 100m, descuentoPorcentaje: 100m);
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
+
+        Assert.Null(recibida.Result);
+        Assert.NotNull(recibida.Error);
+        Assert.Contains("mayor que cero", recibida.Error);
+        Assert.Equal(0, await db.PosVentaPendientes.AsNoTracking()
+            .CountAsync(p => p.IdempotencyKey == request.IdempotencyKey));
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task UnCobroMixtoDebitaCajaYBancoEnElAsientoDeVenta()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db);
+        var ctx = await PosVentaFixture.PrepararAsync(db, sesion);
+        var servicio = CrearServicio(db);
+
+        // Total 200: 120 en efectivo y 80 por Transfermóvil.
+        var request = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m, formaPago: "EFECTIVO", montoPago: 120m);
+        var payload = System.Text.Json.JsonSerializer.Deserialize<VERCOM.DTOs.VentaPosPayload>(
+            request.Venta.GetRawText(),
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        payload.Pagos.Add(new VERCOM.DTOs.VentaPosPagoPayload { FormaPago = "TRANSFERMOVIL", Monto = 80m, ReferenciaExterna = "TRX-TEST" });
+        request = new VERCOM.DTOs.RecibirVentaPosRequest
+        {
+            DispositivoPosId = request.DispositivoPosId,
+            SesionCajaPosId = request.SesionCajaPosId,
+            IdempotencyKey = request.IdempotencyKey,
+            FechaVentaLocal = request.FechaVentaLocal,
+            Venta = System.Text.Json.JsonSerializer.SerializeToElement(payload)
+        };
+
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
+        Assert.Null(recibida.Error);
+
+        var (result, error, _) = await servicio.ProcesarAsync(sesion.DispositivoPosId, request.IdempotencyKey, CancellationToken.None);
+        Assert.Null(error);
+        Assert.Equal("PROCESADO", result!.Estado);
+
+        var factura = await db.FacturaVenta.AsNoTracking().FirstAsync(f => f.Id == result.FacturaId);
+        var asiento = await db.AsientoContables.AsNoTracking()
+            .Include(a => a.AsientoDetalles)
+            .FirstAsync(a => a.Id == factura.AsientoId);
+
+        var ctaCaja = await CuentaAsync(db, ctx.EntidadId, "CTA_CAJA_MN", "101");
+        var ctaBanco = await CuentaAsync(db, ctx.EntidadId, "CTA_BANCO_MN", "109");
+        Assert.Contains(asiento.AsientoDetalles, d => d.CuentaId == ctaCaja && d.Debe == 120m);
+        Assert.Contains(asiento.AsientoDetalles, d => d.CuentaId == ctaBanco && d.Debe == 80m);
+
+        var sesionDb = await db.SesionCajaPos.AsNoTracking().FirstAsync(s => s.Id == sesion.SesionId);
+        Assert.Equal(200m, sesionDb.TotalVentas);
+        Assert.Equal(120m, sesionDb.TotalEfectivo);
+        Assert.Equal(80m, sesionDb.TotalTransfermovil);
 
         await tx.RollbackAsync();
     }
@@ -325,6 +410,7 @@ public class PosVentaE2ETests
 
         var sesion = await PosFixture.CrearSesionAsync(db);
         var ctx = await PosVentaFixture.PrepararAsync(db, sesion);
+        await ReservarRangoAsync(db, sesion, ctx.Serie, desde: 600, hasta: 800);
         var servicio = CrearServicio(db);
 
         // Dos ventas distintas (claves idempotentes distintas) con la misma serie y número.
@@ -340,7 +426,7 @@ public class PosVentaE2ETests
             sesion.DispositivoPosId, segunda.IdempotencyKey, CancellationToken.None);
 
         // El índice único (entidad, sucursal, serie, número) se reporta como error de negocio,
-        // no como fallo 500, y la venta duplicada no se persiste.
+        // no como fallo 500; el pendiente queda ERROR para que el worker no lo reintente en bucle.
         Assert.Null(result);
         Assert.NotNull(error);
         Assert.False(conflict);
@@ -350,18 +436,21 @@ public class PosVentaE2ETests
 
         var pendienteDuplicado = await db.PosVentaPendientes.AsNoTracking()
             .FirstAsync(p => p.IdempotencyKey == segunda.IdempotencyKey);
-        Assert.Equal("PENDIENTE", pendienteDuplicado.Estado);
+        Assert.Equal("ERROR", pendienteDuplicado.Estado);
+        Assert.Equal(1, pendienteDuplicado.IntentosProcesamiento);
 
         // El fallo no puede dejar el pendiente marcado PROCESADO con una factura inexistente:
         // cualquier SaveChanges posterior (el del worker) lo persistiría.
         var rastreado = db.ChangeTracker.Entries<PosVentaPendiente>()
             .First(e => e.Entity.IdempotencyKey == segunda.IdempotencyKey);
-        Assert.Equal("PENDIENTE", rastreado.Entity.Estado);
+        Assert.Equal("ERROR", rastreado.Entity.Estado);
         Assert.Null(rastreado.Entity.FacturaId);
 
         // Y el llamador puede volver a fallar limpiamente: nada quedó a medio insertar.
         var repetido = await servicio.ProcesarAsync(sesion.DispositivoPosId, segunda.IdempotencyKey, CancellationToken.None);
-        Assert.NotNull(repetido.Error);
+        Assert.NotNull(repetido.Result);
+        Assert.Null(repetido.Error);
+        Assert.Equal("ERROR", repetido.Result!.Estado);
         Assert.Equal(1, await db.FacturaVenta.AsNoTracking()
             .CountAsync(f => f.Serie == ctx.Serie && f.NumeroFactura == "700"));
 
@@ -380,20 +469,184 @@ public class PosVentaE2ETests
 
         // Pago con forma "CREDITO" por el total: el POS no crea CuentaPorCobrar ni verifica el
         // límite de crédito (a diferencia de SalesService), así que la deuda quedaría invisible
-        // en cartera; el flujo la rechaza en vez de facturar sin cobrar.
+        // en cartera; el flujo la rechaza al recibir en vez de facturar sin cobrar.
         var request = PosVentaFixture.Request(sesion, ctx, formaPago: "CREDITO");
-        await servicio.RecibirAsync(request, CancellationToken.None);
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
+
+        Assert.Null(recibida.Result);
+        Assert.NotNull(recibida.Error);
+        Assert.Contains("crédito", recibida.Error);
+        Assert.Equal(0, await db.PosVentaPendientes.AsNoTracking()
+            .CountAsync(p => p.IdempotencyKey == request.IdempotencyKey));
+        Assert.Equal(0, await db.FacturaVenta.AsNoTracking()
+            .CountAsync(f => f.Serie == ctx.Serie && f.NumeroFactura == ctx.NumeroFactura));
+        Assert.Equal(0, await db.CuentaPorCobrars.AsNoTracking().CountAsync(c => c.ClienteId == ctx.ClienteId));
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task UnaDevolucionParcialReponeInventarioReembolsaYReduceElTurno()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db, montoApertura: 100m);
+        var ctx = await PosVentaFixture.PrepararAsync(db, sesion);
+        var servicio = CrearServicio(db);
+
+        // Venta de 2 x 100 (200 en efectivo).
+        var venta = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m);
+        await servicio.RecibirAsync(venta, CancellationToken.None);
+        var (procesada, error, _) = await servicio.ProcesarAsync(sesion.DispositivoPosId, venta.IdempotencyKey, CancellationToken.None);
+        Assert.Null(error);
+        Assert.NotNull(procesada!.FacturaId);
+
+        var factura = await db.FacturaVenta.AsNoTracking()
+            .Include(f => f.FacturaVentaDetalles)
+            .FirstAsync(f => f.Id == procesada.FacturaId);
+        var detalle = factura.FacturaVentaDetalles.Single();
+
+        // El terminal consulta la factura para saber qué queda por devolver.
+        var consulta = await servicio.ObtenerFacturaAsync(sesion.DispositivoPosId, factura.Serie, factura.NumeroFactura, CancellationToken.None);
+        Assert.Null(consulta.Error);
+        Assert.Equal(2m, consulta.Result!.Lineas.Single().Cantidad);
+        Assert.Equal(0m, consulta.Result.Lineas.Single().CantidadDevuelta);
+
+        // Devolución de una unidad, reembolsada en efectivo.
+        var devolucion = await servicio.ProcesarDevolucionAsync(new VERCOM.DTOs.DevolucionPosRequest
+        {
+            DispositivoPosId = sesion.DispositivoPosId,
+            SesionCajaPosId = sesion.SesionId,
+            Serie = factura.Serie,
+            NumeroFactura = factura.NumeroFactura,
+            Motivo = "Producto defectuoso",
+            FormaPagoReembolso = "EFECTIVO",
+            Lineas = new[] { new VERCOM.DTOs.DevolucionPosLineaRequest { FacturaDetalleId = detalle.Id, Cantidad = 1m } }
+        }, CancellationToken.None);
+
+        Assert.Null(devolucion.Error);
+        Assert.Equal(100m, devolucion.Result!.TotalDevuelto);
+
+        var devolucionDb = await db.DevolucionVenta.AsNoTracking()
+            .Include(d => d.DevolucionVentaDetalles)
+            .FirstAsync(d => d.Id == devolucion.Result.DevolucionId);
+        Assert.Equal("Producto defectuoso", devolucionDb.Motivo);
+        Assert.Equal(100m, devolucionDb.TotalDevuelto);
+        Assert.Equal(1m, devolucionDb.DevolucionVentaDetalles.Single().CantidadDevuelta);
+        Assert.NotNull(devolucionDb.MovimientoInventarioId);
+        Assert.NotNull(devolucionDb.AsientoId);
+
+        // Inventario: la venta dejó 998 y la devolución repone 1.
+        var existencia = await db.Existencia.AsNoTracking()
+            .FirstAsync(e => e.AlmacenId == ctx.AlmacenId && e.ProductoId == ctx.ProductoId);
+        Assert.Equal(ctx.ExistenciaInicial - 1m, existencia.Cantidad);
+
+        // Asiento del reembolso: debe ingresos 100 / haber caja 100, cuadrado.
+        var asiento = await db.AsientoContables.AsNoTracking()
+            .Include(a => a.AsientoDetalles)
+            .FirstAsync(a => a.Id == devolucionDb.AsientoId);
+        Assert.Equal("DEVOLUCION_VENTA", asiento.DocumentoOrigenTipo);
+        Assert.Equal(asiento.AsientoDetalles.Sum(d => d.Debe), asiento.AsientoDetalles.Sum(d => d.Haber));
+        var ctaVentas = await CuentaAsync(db, ctx.EntidadId, "CTA_VENTAS_GENERAL", "900.0000");
+        var ctaCaja = await CuentaAsync(db, ctx.EntidadId, "CTA_CAJA_MN", "101");
+        Assert.Contains(asiento.AsientoDetalles, d => d.CuentaId == ctaVentas && d.Debe == 100m);
+        Assert.Contains(asiento.AsientoDetalles, d => d.CuentaId == ctaCaja && d.Haber == 100m);
+
+        // El turno descuenta la venta y el efectivo reembolsado.
+        var sesionDb = await db.SesionCajaPos.AsNoTracking().FirstAsync(s => s.Id == sesion.SesionId);
+        Assert.Equal(100m, sesionDb.TotalVentas);
+        Assert.Equal(100m, sesionDb.TotalEfectivo);
+
+        // La factura ya tiene 1 devuelta y no admite devolver más de lo vendido.
+        var otra = await servicio.ProcesarDevolucionAsync(new VERCOM.DTOs.DevolucionPosRequest
+        {
+            DispositivoPosId = sesion.DispositivoPosId,
+            SesionCajaPosId = sesion.SesionId,
+            Serie = factura.Serie,
+            NumeroFactura = factura.NumeroFactura,
+            Motivo = "Segunda devolución",
+            FormaPagoReembolso = "EFECTIVO",
+            Lineas = new[] { new VERCOM.DTOs.DevolucionPosLineaRequest { FacturaDetalleId = detalle.Id, Cantidad = 2m } }
+        }, CancellationToken.None);
+        Assert.Null(otra.Result);
+        Assert.NotNull(otra.Error);
+        Assert.Contains("excede", otra.Error);
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task UnaVentaSinExistenciaSuficienteSeFacturaYDejaStockNegativoPorDefecto()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db, montoApertura: 500m);
+        var ctx = await PosVentaFixture.PrepararAsync(db, sesion, existenciaInicial: 1m);
+        var espia = new NotificacionEspia();
+        var servicio = CrearServicio(db, notificaciones: espia);
+
+        var request = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m);
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
+        Assert.Null(recibida.Error);
+
+        var (result, error, conflict) = await servicio.ProcesarAsync(
+            sesion.DispositivoPosId, request.IdempotencyKey, CancellationToken.None);
+
+        Assert.Null(error);
+        Assert.False(conflict);
+        Assert.Equal("PROCESADO", result!.Estado);
+
+        var existencia = await db.Existencia.AsNoTracking()
+            .FirstAsync(e => e.AlmacenId == ctx.AlmacenId && e.ProductoId == ctx.ProductoId);
+        Assert.Equal(-1m, existencia.Cantidad);
+
+        var alerta = Assert.Single(espia.Enviadas, n => n.Titulo == "venta_sin_existencia");
+        Assert.Equal("warning", alerta.Tipo);
+        Assert.Contains("vendido 2", alerta.Mensaje);
+        Assert.Contains("disponible 1", alerta.Mensaje);
+
+        await tx.RollbackAsync();
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task ConLaPoliticaEstrictaSeRechazaIndicandoProductoYCantidadFaltante()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var sesion = await PosFixture.CrearSesionAsync(db);
+        var ctx = await PosVentaFixture.PrepararAsync(db, sesion, existenciaInicial: 1m);
+        await PosVentaFixture.ConfigurarSobregiroAsync(db, ctx, permite: false);
+        var servicio = CrearServicio(db);
+
+        var request = PosVentaFixture.Request(sesion, ctx, cantidad: 2m, precioUnitario: 100m);
+        var recibida = await servicio.RecibirAsync(request, CancellationToken.None);
+        Assert.Null(recibida.Error);
 
         var (result, error, conflict) = await servicio.ProcesarAsync(
             sesion.DispositivoPosId, request.IdempotencyKey, CancellationToken.None);
 
         Assert.Null(result);
         Assert.NotNull(error);
-        Assert.Contains("crédito", error);
         Assert.False(conflict);
-        Assert.Equal(0, await db.FacturaVenta.AsNoTracking()
-            .CountAsync(f => f.Serie == ctx.Serie && f.NumeroFactura == ctx.NumeroFactura));
-        Assert.Equal(0, await db.CuentaPorCobrars.AsNoTracking().CountAsync(c => c.ClienteId == ctx.ClienteId));
+        Assert.Contains("existencia insuficiente", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("disponible 1", error);
+        Assert.Contains("faltan 1", error);
+
+        var producto = await db.Productos.AsNoTracking().FirstAsync(p => p.Id == ctx.ProductoId);
+        Assert.Contains(producto.Nombre, error);
+
+        var pendiente = await db.PosVentaPendientes.AsNoTracking()
+            .FirstAsync(p => p.IdempotencyKey == request.IdempotencyKey);
+        Assert.Equal("ERROR", pendiente.Estado);
+        Assert.Equal(error, pendiente.MensajeError);
+        Assert.Null(pendiente.FacturaId);
+
+        var existencia = await db.Existencia.AsNoTracking()
+            .FirstAsync(e => e.AlmacenId == ctx.AlmacenId && e.ProductoId == ctx.ProductoId);
+        Assert.Equal(1m, existencia.Cantidad);
 
         await tx.RollbackAsync();
     }

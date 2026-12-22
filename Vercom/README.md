@@ -35,10 +35,11 @@
 
 **VERCOM ERP** es un sistema de planificación de recursos empresariales diseñado para una S.U.R.L. cubana con múltiples sucursales y centros de costo. Cubre el ciclo completo de operación: contabilidad, inventario, producción, recursos humanos, compras, ventas y gestión fiscal.
 
-El sistema está compuesto por dos aplicaciones:
+El sistema está compuesto por tres clientes:
 
 1. **Backend + Web (ASP.NET Core MVC)**: Interfaz administrativa completa.
-2. **App POS Android (Kotlin + Jetpack Compose)**: Terminal de punto de venta con soporte **offline-first**.
+2. **Terminal POS Web (dentro del ERP, `/POS`)**: Punto de venta en el navegador sobre la misma API POS, con cobro en efectivo, transferencias y **mixto**, descuentos por línea, devoluciones y arqueo/cierre de turno.
+3. **App POS Android (Kotlin + Jetpack Compose)**: Terminal de punto de venta con soporte **offline-first**.
 
 ### Objetivos principales
 
@@ -56,6 +57,7 @@ El sistema está compuesto por dos aplicaciones:
 | **Núcleo y Seguridad** | ✅ Producción | Usuarios, roles, permisos granulares, auditoría inmutable |
 | **Inventario** | ✅ Producción | Productos, familias, almacenes, movimientos, conteo físico |
 | **Comercial (POS + Ventas)** | ✅ Producción | Facturación, clientes, proveedores, órdenes de compra |
+| **Terminal POS Web** | ✅ Producción | Cobro efectivo/transferencias/mixto, descuentos, devoluciones y arqueo |
 | **Punto de Venta Android** | ✅ Producción | App nativa offline-first con sincronización |
 | **Contabilidad** | 🔄 En desarrollo | Plan de cuentas MFP, asientos, estados financieros NCC |
 | **RR.HH. y Nómina** | 🔄 En desarrollo | Expedientes, contratos, nómina, vacaciones, SC-4-08 |
@@ -276,9 +278,10 @@ VERCOM-ERP/
 │ ├── Models/ # Entidades EF Core + AppDbContext
 │ ├── DTOs/ # Data Transfer Objects
 │ ├── Security/ # IEntidadProvider, policies
-│ ├── wwwroot/ # Archivos estáticos
-│ ├── Program.cs
-│ └── appsettings.json
+│   ├── wwwroot/ # Archivos estáticos
+│   ├── Program.cs
+│   └── appsettings.json
+├── Vercom.Tests/ # Tests xUnit (integración contra SQL Server)
 ├── database/ # Scripts SQL
 │ ├── scripts/
 │ │ ├── 01-schema.sql # Esquema completo
@@ -387,19 +390,23 @@ El APK se generará en `app/build/outputs/apk/debug/`.
 
 ## 🧪 Testing
 
-El proyecto usa:
+Suite automatizada con **xUnit**, **Moq**, Entity Framework Core InMemory para pruebas unitarias, y SQL Server para pruebas de integración.
 
-- **xUnit** para tests unitarios
-- **Moq** para mocking
-- **FluentAssertions** para aserciones legibles
-
-Ejecutar tests:
+Ejecutar toda la suite:
 
 ```bash
-dotnet test
+dotnet test Vercom.Tests/Vercom.Tests.csproj
 ```
 
-Cobertura en lógica crítica: **>85%** (contabilidad, nómina, seguridad).
+Las pruebas de integración requieren SQL Server con el esquema y datos base del proyecto. Configure `VERCOM_TEST_CONNECTION`; las pruebas marcadas con `DbFact` se omiten cuando la base no está disponible. Las pruebas unitarias de producción se pueden ejecutar sin SQL Server:
+
+```bash
+dotnet test Vercom.Tests/Vercom.Tests.csproj --filter "FullyQualifiedName~ProductionServiceTests"
+```
+
+Última medición local (2026-11-03), suite completa en Release con SQL Server: **25,79% de líneas** (6.069/23.526) y **4,08% de ramas** (572/13.987). No es una afirmación de cobertura de requisitos: incluye código generado Razor y los tests de integración dependen de la configuración SQL disponible. La CI publica el XML Cobertura como artefacto para poder comparar ejecuciones.
+
+La guía de escenarios y configuración del módulo está en [Docs/PRODUCCION-TESTING.md](Docs/PRODUCCION-TESTING.md).
 
 ---
 

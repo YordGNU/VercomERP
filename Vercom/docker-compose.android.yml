@@ -1,0 +1,14 @@
+services:
+  android-emulator:
+    image: budtmo/docker-android:emulator_11.0
+    container_name: vercom-android-test
+    restart: unless-stopped
+    devices:
+      - /dev/kvm:/dev/kvm
+    environment:
+      DEVICE: "Samsung Galaxy S10"
+      WEB_VNC: "true"
+    ports:
+      - "127.0.0.1:6080:6080"
+      - "127.0.0.1:5554:5554"
+      - "127.0.0.1:5555:5555"

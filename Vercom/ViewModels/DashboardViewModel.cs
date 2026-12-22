@@ -1,4 +1,5 @@
 using VERCOM.Models;
+using VERCOM.Services;
 
 namespace VERCOM.ViewModels;
 
@@ -153,4 +154,7 @@ public class DashboardViewModel
     public string RangoNombre { get; set; } = "Este mes";
     public bool EsMaster { get; set; }
     public string Mensaje { get; set; } = string.Empty;
+
+    // ===== Tasa flotante Banco Central de Cuba =====
+    public ExchangeRateResult? TasaCambio { get; set; }
 }

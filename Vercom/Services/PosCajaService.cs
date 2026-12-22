@@ -82,33 +82,77 @@ public sealed class PosCajaService
         return session is null ? null : Map(session);
     }
 
+    /// <summary>
+    /// P1.4: cierre conciliado. El monto del sistema se recalcula desde las facturas
+    /// EMITIDAS de la sesión (sus pagos por forma) y los movimientos de caja de la sesión,
+    /// no desde los contadores acumulados (que pueden desviarse); los contadores quedan
+    /// corregidos con el recálculo. El reintento con el mismo monto declarado es idempotente
+    /// (200, sin duplicar el asiento de arqueo); con otro monto responde 409 con la sesión
+    /// ya cerrada, como antes.
+    /// </summary>
     public async Task<(SesionCajaPosDto? Sesion, string? Error, bool Conflict)> CerrarAsync(Guid id, CerrarSesionCajaPosRequest request, CancellationToken cancellationToken)
     {
         if (request.MontoCierreDeclarado < 0) return (null, "El monto de cierre no puede ser negativo.", false);
-        var session = await _db.SesionCajaPos.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (session is null) return (null, null, false);
-        if (session.Estado != "ABIERTA") return (Map(session), null, true);
-        var pendientes = await _db.PosVentaPendientes.AnyAsync(x => x.SesionCajaPosId == session.Id && x.Estado == "PENDIENTE", cancellationToken);
-        if (pendientes) return (null, "No se puede cerrar la caja con ventas pendientes de procesar.", true);
-        session.FechaCierre = DateTimeOffset.UtcNow;
-        session.MontoCierreDeclarado = request.MontoCierreDeclarado;
-        session.MontoCierreSistema = session.MontoApertura + session.TotalEfectivo;
-        var diferencia = request.MontoCierreDeclarado - (session.MontoCierreSistema ?? 0m);
 
-        if (diferencia != 0)
+        var ownsTransaction = _db.Database.CurrentTransaction == null;
+        await using var transaction = ownsTransaction
+            ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
+            : null;
+        try
         {
-            var asientoId = await ContabilizarYGuardarCierreAsync(session, diferencia, cancellationToken);
-            if (asientoId == Guid.Empty)
-                return (null, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.", false);
-        }
-        else
-        {
-            session.Estado = "CERRADA";
-            await _db.SaveChangesAsync(cancellationToken);
-        }
+            var session = await _db.SesionCajaPos.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+            if (session is null) return (null, null, false);
 
-        return (Map(session), null, false);
+            if (session.Estado == "CERRADA")
+            {
+                var mismoDeclarado = session.MontoCierreDeclarado is { } previo
+                    && previo == request.MontoCierreDeclarado;
+                return (Map(session), null, !mismoDeclarado);
+            }
+            if (session.Estado != "ABIERTA") return (Map(session), null, true);
+
+            var pendientes = await _db.PosVentaPendientes.AnyAsync(x => x.SesionCajaPosId == session.Id && x.Estado == "PENDIENTE", cancellationToken);
+            if (pendientes) return (null, "No se puede cerrar la caja con ventas pendientes de procesar.", true);
+
+            var (totalVentas, totalEfectivo, totalTransfermovil, totalEnzona, totalOtros, cantidadFacturas, ajusteCaja)
+                = await TotalesSesionPos.RecalcularAsync(_db, session.Id, cancellationToken);
+
+            session.FechaCierre = DateTimeOffset.UtcNow;
+            session.MontoCierreDeclarado = request.MontoCierreDeclarado;
+            session.TotalVentas = totalVentas;
+            session.TotalEfectivo = totalEfectivo;
+            session.TotalTransfermovil = totalTransfermovil;
+            session.TotalEnzona = totalEnzona;
+            session.TotalOtrosMedios = totalOtros;
+            session.CantidadFacturas = cantidadFacturas;
+            session.MontoCierreSistema = session.MontoApertura + totalEfectivo + ajusteCaja;
+            var diferencia = request.MontoCierreDeclarado - session.MontoCierreSistema.Value;
+
+            if (diferencia != 0)
+            {
+                var asientoId = await ContabilizarYGuardarCierreAsync(session, diferencia, cancellationToken);
+                if (asientoId == Guid.Empty)
+                {
+                    if (ownsTransaction) await transaction!.RollbackAsync(cancellationToken);
+                    return (null, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.", false);
+                }
+            }
+            else
+            {
+                session.Estado = "CERRADA";
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+
+            if (ownsTransaction) await transaction!.CommitAsync(cancellationToken);
+            return (Map(session), null, false);
+        }
+        catch
+        {
+            if (ownsTransaction) await transaction!.RollbackAsync(cancellationToken);
+            throw;
+        }
     }
+
 
     // Cierra la sesión y contabiliza la diferencia de arqueo de forma atómica: la transacción
     // externa hace que el asiento (CreateEntryAsync reusa la transacción activa), el enlace
@@ -116,25 +160,29 @@ public sealed class PosCajaService
     // ABIERTA y el cajero puede reintentar.
     private async Task<Guid> ContabilizarYGuardarCierreAsync(SesionCajaPo session, decimal diferencia, CancellationToken cancellationToken)
     {
-        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        // Se une a la transacción ambiente del cierre (P1.4) si el llamador ya abrió una.
+        var ownsTransaction = _db.Database.CurrentTransaction == null;
+        await using var transaction = ownsTransaction
+            ? await _db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
         try
         {
             var res = await _arqueo.ContabilizarAsync(session.Id, session.CajaId, session.CajeroId, diferencia, session.FechaCierre, cancellationToken);
             if (!res.Succeeded || res.Entry is null)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                if (ownsTransaction) await transaction!.RollbackAsync(cancellationToken);
                 return Guid.Empty;
             }
 
             session.AsientoCierreId = res.Entry.Id;
             session.Estado = "CERRADA";
             await _db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            if (ownsTransaction) await transaction!.CommitAsync(cancellationToken);
             return res.Entry.Id;
         }
         catch
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (ownsTransaction) await transaction!.RollbackAsync(cancellationToken);
             return Guid.Empty;
         }
     }
@@ -144,6 +192,7 @@ public sealed class PosCajaService
         Id = x.Id, CajaId = x.CajaId, DispositivoPosId = x.DispositivoPosId, CajeroId = x.CajeroId, FechaApertura = x.FechaApertura,
         FechaCierre = x.FechaCierre, MontoApertura = x.MontoApertura, MontoCierreDeclarado = x.MontoCierreDeclarado,
         MontoCierreSistema = x.MontoCierreSistema, TotalVentas = x.TotalVentas, TotalEfectivo = x.TotalEfectivo,
+        TotalTransfermovil = x.TotalTransfermovil, TotalEnzona = x.TotalEnzona, TotalOtrosMedios = x.TotalOtrosMedios,
         CantidadFacturas = x.CantidadFacturas, Estado = x.Estado
     };
 }

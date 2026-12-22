@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,8 +14,11 @@ public interface IPosService
     Task<IEnumerable<DispositivoPo>> GetDevicesAsync();
     Task<DispositivoPo?> GetDeviceByIdAsync(Guid id);
     Task<DispositivoPosFormViewModel> GetDeviceFormContextAsync(DispositivoPo? existing = null);
-    Task<(bool Succeeded, string Message)> SaveDeviceAsync(DispositivoPo device);
+    Task<(IEnumerable<SelectListItem> Almacenes, IEnumerable<SelectListItem> Cajas)> GetUbicacionesPorSucursalAsync(Guid sucursalId);
+    Task<(bool Succeeded, string Message)> SaveDeviceAsync(DispositivoPo device, Guid? entidadId = null);
     Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId);
+    Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId, HeartbeatPosRequest? telemetria);
+    Task<IReadOnlyList<SaludSyncDispositivoDto>> GetSaludSyncAsync();
 
     // Sesiones
     Task<IEnumerable<SesionCajaPo>> GetSessionsAsync();
@@ -69,34 +73,84 @@ public class PosService : IPosService
 
     public async Task<DispositivoPosFormViewModel> GetDeviceFormContextAsync(DispositivoPo? existing = null)
     {
-        var entidadId = EntidadId();
-        IQueryable<Sucursal> sucursales = _context.Sucursals.Where(s => s.Activo);
-        IQueryable<Almacen> almacenes = _context.Almacens.Where(a => a.Activo);
-        IQueryable<Caja> cajas = _context.Cajas.Where(c => c.Activa);
-        if (entidadId.HasValue)
-        {
-            sucursales = sucursales.Where(s => s.EntidadId == entidadId.Value);
-            almacenes = almacenes.Where(a => a.EntidadId == entidadId.Value);
-            cajas = cajas.Where(c => c.EntidadId == entidadId.Value);
-        }
+        // La entidad no se elige: sale del usuario (o de la sesión, en MASTER). La cascada es
+        // sucursal -> cajas/almacenes, y para un usuario con sucursal asignada esa es la suya.
+        var entidad = existing is { EntidadId: var e } && e != Guid.Empty ? e : _entidadProvider.CurrentEntidadId;
+        var sucursalUsuario = _entidadProvider.IsMaster ? null : _entidadProvider.CurrentSucursalId;
+        var sucursal = existing is { SucursalId: var s } && s != Guid.Empty ? s : sucursalUsuario;
+
+        var sucursales = await _context.Sucursals
+            .Where(x => x.Activo && x.EntidadId == entidad)
+            .Where(x => sucursalUsuario == null || x.Id == sucursalUsuario || x.Id == sucursal)
+            .OrderBy(x => x.Nombre)
+            .Select(x => new SelectListItem(x.Nombre, x.Id.ToString()))
+            .ToListAsync();
+
+        var ubicaciones = sucursal.HasValue
+            ? await GetUbicacionesPorSucursalAsync(sucursal.Value)
+            : (Almacenes: (IEnumerable<SelectListItem>)new List<SelectListItem>(),
+               Cajas: (IEnumerable<SelectListItem>)new List<SelectListItem>());
 
         return new DispositivoPosFormViewModel
         {
-            Dispositivo = existing ?? new DispositivoPo { Estado = "ACTIVO" },
-            Sucursales = new SelectList(await sucursales.OrderBy(s => s.Nombre).ToListAsync(), "Id", "Nombre"),
-            Almacenes = new SelectList(await almacenes.OrderBy(a => a.Nombre).ToListAsync(), "Id", "Nombre"),
-            Cajas = new SelectList(await cajas.OrderBy(c => c.Nombre).ToListAsync(), "Id", "Nombre")
+            Dispositivo = existing ?? new DispositivoPo
+            {
+                Estado = "ACTIVO",
+                EntidadId = entidad,
+                SucursalId = sucursalUsuario ?? Guid.Empty
+            },
+            EntidadNombre = entidad == Guid.Empty
+                ? null
+                : await _context.Entidads.Where(x => x.Id == entidad)
+                    .Select(x => x.NombreComercial ?? x.RazonSocial).FirstOrDefaultAsync(),
+            Sucursales = sucursales,
+            Almacenes = ubicaciones.Almacenes,
+            Cajas = ubicaciones.Cajas
         };
     }
 
-    public async Task<(bool Succeeded, string Message)> SaveDeviceAsync(DispositivoPo device)
+    // Cajas y almacenes de una sucursal concreta: alimenta la carga dinámica del formulario.
+    public async Task<(IEnumerable<SelectListItem> Almacenes, IEnumerable<SelectListItem> Cajas)> GetUbicacionesPorSucursalAsync(Guid sucursalId)
+    {
+        if (sucursalId == Guid.Empty)
+            return (new List<SelectListItem>(), new List<SelectListItem>());
+
+        var almacenes = await _context.Almacens.Where(a => a.Activo && a.SucursalId == sucursalId)
+            .OrderBy(a => a.Nombre).Select(a => new SelectListItem(a.Nombre, a.Id.ToString())).ToListAsync();
+        var cajas = await _context.Cajas.Where(c => c.Activa && c.SucursalId == sucursalId)
+            .OrderBy(c => c.Nombre).Select(c => new SelectListItem(c.Nombre, c.Id.ToString())).ToListAsync();
+
+        return (almacenes, cajas);
+    }
+
+    public async Task<(bool Succeeded, string Message)> SaveDeviceAsync(DispositivoPo device, Guid? entidadId = null)
     {
         try
         {
+            var entidad = entidadId is { } id && id != Guid.Empty ? id : _entidadProvider.CurrentEntidadId;
+            if (entidad == Guid.Empty)
+                return (false, "El usuario no tiene una entidad asignada; no se puede registrar el terminal.");
+
+            if (device.SucursalId == Guid.Empty || device.AlmacenId == Guid.Empty || device.CajaId == Guid.Empty)
+                return (false, "Seleccione sucursal, almacén y caja del terminal.");
+
+            var sucursal = await _context.Sucursals.FirstOrDefaultAsync(s => s.Id == device.SucursalId && s.EntidadId == entidad);
+            if (sucursal == null)
+                return (false, "La sucursal seleccionada no pertenece a la entidad del usuario.");
+
+            var sucursalUsuario = _entidadProvider.IsMaster ? null : _entidadProvider.CurrentSucursalId;
+            if (sucursalUsuario.HasValue && sucursalUsuario.Value != device.SucursalId)
+                return (false, "Solo puede registrar terminales en su sucursal asignada.");
+
+            if (!await _context.Almacens.AnyAsync(a => a.Id == device.AlmacenId && a.SucursalId == device.SucursalId))
+                return (false, "El almacén seleccionado no pertenece a la sucursal del terminal.");
+            if (!await _context.Cajas.AnyAsync(c => c.Id == device.CajaId && c.SucursalId == device.SucursalId))
+                return (false, "La caja seleccionada no pertenece a la sucursal del terminal.");
+
             if (device.Id == Guid.Empty)
             {
                 device.Id = Guid.NewGuid();
-                device.EntidadId = _entidadProvider.CurrentEntidadId;
+                device.EntidadId = entidad;
                 device.CreadoEn = DateTimeOffset.UtcNow;
                 _context.DispositivoPos.Add(device);
             }
@@ -105,7 +159,7 @@ public class PosService : IPosService
                 var existing = await _context.DispositivoPos.FindAsync(device.Id);
                 if (existing == null) return (false, "No existe.");
                 _context.Entry(existing).CurrentValues.SetValues(device);
-                existing.EntidadId = _entidadProvider.CurrentEntidadId;
+                existing.EntidadId = entidad;
             }
             await _context.SaveChangesAsync();
             return (true, "Dispositivo guardado.");
@@ -113,7 +167,10 @@ public class PosService : IPosService
         catch (Exception ex) { return (false, ex.Message); }
     }
 
-    public async Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId)
+    public Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId) =>
+        HeartbeatAsync(dispositivoPosId, null);
+
+    public async Task<(bool Succeeded, string? Message)> HeartbeatAsync(Guid dispositivoPosId, HeartbeatPosRequest? telemetria)
     {
         if (dispositivoPosId == Guid.Empty) return (false, "Dispositivo requerido.");
         var device = await _context.DispositivoPos.FirstOrDefaultAsync(d => d.Id == dispositivoPosId);
@@ -121,10 +178,40 @@ public class PosService : IPosService
 
         // Transición OFFLINE -> ONLINE: se notifica cuando convive <30min (o nunca sincronizó),
         // evitando repetir el aviso en cada heartbeat periódico (~15 min).
+        var ahora = DateTimeOffset.UtcNow;
         var wasOnline = device.UltimaSincronizacion is not null &&
-            device.UltimaSincronizacion >= DateTimeOffset.UtcNow.AddMinutes(-30);
+            device.UltimaSincronizacion >= ahora.AddMinutes(-30);
 
-        device.UltimaSincronizacion = DateTimeOffset.UtcNow;
+        device.UltimaSincronizacion = ahora;
+
+        // P1.1: foto de la cola local del terminal. pos_sync_log no tenía uso; una fila
+        // TELEMETRIA por heartbeat conserva el último reporte sin cambios de esquema.
+        if (telemetria is not null)
+        {
+            var reporte = new HeartbeatPosRequest
+            {
+                VentasPendientes = telemetria.VentasPendientes,
+                VentasConError = telemetria.VentasConError,
+                AntiguedadPendienteMasAntiguaMin = telemetria.AntiguedadPendienteMasAntiguaMin,
+                UltimoError = telemetria.UltimoError is { } e && e.Length > 300 ? e[..300] : telemetria.UltimoError,
+                InventarioPendientes = telemetria.InventarioPendientes,
+                InventarioConError = telemetria.InventarioConError
+            };
+            _context.PosSyncLogs.Add(new PosSyncLog
+            {
+                Id = Guid.NewGuid(),
+                DispositivoPosId = device.Id,
+                TipoSync = "TELEMETRIA",
+                Direccion = "POS_SERVIDOR",
+                RegistrosProcesados = (reporte.VentasPendientes ?? 0) + (reporte.InventarioPendientes ?? 0),
+                Estado = "COMPLETADO",
+                DetalleError = JsonSerializer.Serialize(reporte,
+                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                IniciadoEn = ahora,
+                FinalizadoEn = ahora
+            });
+        }
+
         await _context.SaveChangesAsync();
 
         if (!wasOnline)
@@ -134,6 +221,97 @@ public class PosService : IPosService
         }
 
         return (true, null);
+    }
+
+    /// <summary>
+    /// P1.1: salud de sincronización por dispositivo — la cola que el servidor ya recibió
+    /// (pos_venta_pendiente) más el último reporte del terminal (pos_sync_log TELEMETRIA).
+    /// </summary>
+    public async Task<IReadOnlyList<SaludSyncDispositivoDto>> GetSaludSyncAsync()
+    {
+        var entidadId = EntidadId();
+        var dispositivos = await _context.DispositivoPos.AsNoTracking()
+            .Where(d => !entidadId.HasValue || d.EntidadId == entidadId.Value)
+            .OrderBy(d => d.Codigo)
+            .ToListAsync();
+        if (dispositivos.Count == 0) return Array.Empty<SaludSyncDispositivoDto>();
+
+        var ids = dispositivos.Select(d => d.Id).ToList();
+        var ahora = DateTimeOffset.UtcNow;
+
+        var enCola = await _context.PosVentaPendientes.AsNoTracking()
+            .Where(p => ids.Contains(p.DispositivoPosId) && (p.Estado == "PENDIENTE" || p.Estado == "ERROR"))
+            .OrderBy(p => p.FechaRecibidoServidor)
+            .ToListAsync();
+        var enColaPorDispositivo = enCola.GroupBy(p => p.DispositivoPosId).ToDictionary(g => g.Key, g => g.ToList());
+
+        var ultimaTelemetria = await _context.PosSyncLogs.AsNoTracking()
+            .Where(l => ids.Contains(l.DispositivoPosId) && l.TipoSync == "TELEMETRIA")
+            .OrderByDescending(l => l.IniciadoEn)
+            .Select(l => new { l.DispositivoPosId, l.IniciadoEn, l.DetalleError })
+            .ToListAsync();
+        var telemetriaPorDispositivo = ultimaTelemetria
+            .GroupBy(l => l.DispositivoPosId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        return dispositivos.Select(d =>
+        {
+            var cola = enColaPorDispositivo.TryGetValue(d.Id, out var filas) ? filas : new List<PosVentaPendiente>();
+            var pendienteMasAntiguo = cola.FirstOrDefault();
+            var ultimoErrorServidor = cola.Where(p => p.Estado == "ERROR" && !string.IsNullOrWhiteSpace(p.MensajeError))
+                .OrderByDescending(p => p.FechaRecibidoServidor)
+                .Select(p => p.MensajeError)
+                .FirstOrDefault();
+
+            int? terminalVentasPendientes = null, terminalVentasConError = null,
+                terminalInventarioPendientes = null, terminalInventarioConError = null,
+                terminalAntiguedadMin = null;
+            string? terminalUltimoError = null;
+            DateTimeOffset? telemetriaEn = null;
+
+            if (telemetriaPorDispositivo.TryGetValue(d.Id, out var telemetria) && !string.IsNullOrWhiteSpace(telemetria.DetalleError))
+            {
+                telemetriaEn = telemetria.IniciadoEn;
+                try
+                {
+                    using var doc = JsonDocument.Parse(telemetria.DetalleError);
+                    var raiz = doc.RootElement;
+                    int? Numero(string nombre) =>
+                        raiz.TryGetProperty(nombre, out var valor) && valor.ValueKind == JsonValueKind.Number && valor.TryGetInt32(out var n)
+                            ? n : null;
+                    terminalVentasPendientes = Numero("ventasPendientes");
+                    terminalVentasConError = Numero("ventasConError");
+                    terminalInventarioPendientes = Numero("inventarioPendientes");
+                    terminalInventarioConError = Numero("inventarioConError");
+                    terminalAntiguedadMin = Numero("antiguedadPendienteMasAntiguaMin");
+                    if (raiz.TryGetProperty("ultimoError", out var ultimoError) && ultimoError.ValueKind == JsonValueKind.String)
+                        terminalUltimoError = ultimoError.GetString();
+                }
+                catch (JsonException) { /* reporte ilegible: se muestra sin telemetría */ }
+            }
+
+            return new SaludSyncDispositivoDto
+            {
+                DispositivoPosId = d.Id,
+                Codigo = d.Codigo,
+                Nombre = d.Nombre,
+                Estado = d.Estado,
+                UltimaSincronizacion = d.UltimaSincronizacion,
+                ServidorPendientes = cola.Count(p => p.Estado == "PENDIENTE"),
+                ServidorConError = cola.Count(p => p.Estado == "ERROR"),
+                ServidorAntiguedadMin = pendienteMasAntiguo is null
+                    ? null
+                    : Math.Max(0, (int)(ahora - pendienteMasAntiguo.FechaRecibidoServidor).TotalMinutes),
+                ServidorUltimoError = ultimoErrorServidor,
+                TelemetriaEn = telemetriaEn,
+                TerminalVentasPendientes = terminalVentasPendientes,
+                TerminalVentasConError = terminalVentasConError,
+                TerminalInventarioPendientes = terminalInventarioPendientes,
+                TerminalInventarioConError = terminalInventarioConError,
+                TerminalAntiguedadMin = terminalAntiguedadMin,
+                TerminalUltimoError = terminalUltimoError
+            };
+        }).ToList();
     }
 
     public async Task<IEnumerable<SesionCajaPo>> GetSessionsAsync()
@@ -152,54 +330,80 @@ public class PosService : IPosService
             .FirstOrDefaultAsync(m => m.Id == id);
     }
 
+    /// <summary>
+    /// Cierre web con la misma conciliación que el API POS (P1.4): el sistema se recalcula
+    /// desde los pagos de las facturas de la sesión (`TotalesSesionPos`), no desde los
+    /// contadores acumulados. Reintentar con el mismo declarado es idempotente.
+    /// </summary>
     public async Task<(bool Succeeded, string Message)> CloseSessionAsync(Guid sessionId, decimal declaredAmount, string notes, Guid supervisorId)
     {
         if (declaredAmount < 0) return (false, "El monto de cierre no puede ser negativo.");
-        var session = await _context.SesionCajaPos
-            .Include(s => s.DispositivoPos)
-            .FirstOrDefaultAsync(s => s.Id == sessionId);
-        if (session == null || session.Estado != "ABIERTA") return (false, "Sesión no válida.");
 
-        // El arqueo de sistema es MONTO DE APERTURA + EFECTIVO VENDIDO (mismo criterio del API de cierre POS).
-        session.MontoCierreSistema = session.MontoApertura + session.TotalEfectivo;
-        session.FechaCierre = DateTimeOffset.UtcNow;
-        session.MontoCierreDeclarado = declaredAmount;
-        session.ObservacionesCierre = notes;
-        session.SupervisorConciliacionId = supervisorId;
-
-        var diferencia = (declaredAmount - (session.MontoCierreSistema ?? 0m));
-        if (diferencia != 0)
+        var ownsTransaction = _context.Database.CurrentTransaction == null;
+        await using var transaction = ownsTransaction
+            ? await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable)
+            : null;
+        try
         {
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-            try
+            var session = await _context.SesionCajaPos
+                .Include(s => s.DispositivoPos)
+                .FirstOrDefaultAsync(s => s.Id == sessionId);
+            if (session == null) return (false, "Sesión no válida.");
+
+            if (session.Estado == "CERRADA")
+            {
+                return session.MontoCierreDeclarado == declaredAmount
+                    ? (true, "Sesión cerrada y conciliada.")
+                    : (false, "La sesión ya fue cerrada con otro monto declarado.");
+            }
+            if (session.Estado != "ABIERTA") return (false, "Sesión no válida.");
+
+            var hayPendientes = await _context.PosVentaPendientes
+                .AnyAsync(x => x.SesionCajaPosId == session.Id && x.Estado == "PENDIENTE");
+            if (hayPendientes)
+                return (false, "No se puede cerrar la caja con ventas pendientes de procesar.");
+
+            var (totalVentas, totalEfectivo, totalTransfermovil, totalEnzona, totalOtros, cantidadFacturas, ajusteCaja)
+                = await TotalesSesionPos.RecalcularAsync(_context, session.Id, default);
+
+            session.TotalVentas = totalVentas;
+            session.TotalEfectivo = totalEfectivo;
+            session.TotalTransfermovil = totalTransfermovil;
+            session.TotalEnzona = totalEnzona;
+            session.TotalOtrosMedios = totalOtros;
+            session.CantidadFacturas = cantidadFacturas;
+            session.MontoCierreSistema = session.MontoApertura + totalEfectivo + ajusteCaja;
+            session.FechaCierre = DateTimeOffset.UtcNow;
+            session.MontoCierreDeclarado = declaredAmount;
+            session.ObservacionesCierre = notes;
+            session.SupervisorConciliacionId = supervisorId;
+
+            var diferencia = declaredAmount - session.MontoCierreSistema.Value;
+            if (diferencia != 0)
             {
                 var res = await _arqueo.ContabilizarAsync(session.Id, session.CajaId, session.CajeroId, diferencia, session.FechaCierre, default);
                 if (!res.Succeeded || res.Entry is null)
                 {
-                    await transaction.RollbackAsync();
+                    if (ownsTransaction) await transaction!.RollbackAsync();
                     return (false, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.");
                 }
                 session.AsientoCierreId = res.Entry.Id;
-                session.Estado = "CERRADA";
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
             }
-            catch
-            {
-                await transaction.RollbackAsync();
-                return (false, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.");
-            }
-        }
-        else
-        {
+
             session.Estado = "CERRADA";
             await _context.SaveChangesAsync();
+            if (ownsTransaction) await transaction!.CommitAsync();
+
+            await _notifications.NotifyEntityAsync(session.DispositivoPos.EntidadId, "Sesión de caja cerrada",
+                $"{session.DispositivoPos.Nombre} cerró la sesión: {session.TotalVentas:N2} en ventas, {session.CantidadFacturas} facturas, diferencia de arqueo {diferencia:N2}.", "info");
+
+            return (true, "Sesión cerrada y conciliada.");
         }
-
-        await _notifications.NotifyEntityAsync(session.DispositivoPos.EntidadId, "Sesión de caja cerrada",
-            $"{session.DispositivoPos.Nombre} cerró la sesión: {session.TotalVentas:N2} en ventas, {session.CantidadFacturas} facturas, diferencia de arqueo {session.DiferenciaArqueo:N2}.", "info");
-
-        return (true, "Sesión cerrada y conciliada.");
+        catch
+        {
+            if (ownsTransaction) await transaction!.RollbackAsync();
+            return (false, "No se pudo contabilizar el arqueo: revise la configuración de cuentas contables.");
+        }
     }
 
     public async Task<IEnumerable<PosVentaPendiente>> GetPendingSalesAsync()

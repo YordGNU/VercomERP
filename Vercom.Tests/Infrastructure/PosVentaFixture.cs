@@ -24,7 +24,8 @@ public static class PosVentaFixture
         decimal ExistenciaInicial,
         decimal CostoPromedio,
         string Serie,
-        string NumeroFactura);
+        string NumeroFactura,
+        int TipoMovimientoId);
 
     public static async Task<ContextoVenta> PrepararAsync(AppDbContext db, PosFixture.SesionPos sesion, decimal existenciaInicial = 1000m)
     {
@@ -62,14 +63,48 @@ public static class PosVentaFixture
         else
         {
             existencia.Cantidad = existenciaInicial;
+            // La BD de desarrollo puede traer la existencia sembrada con otro costo;
+            // el test necesita un costo conocido para comprobar el asiento de costo.
+            existencia.CostoPromedio = 60m;
         }
 
         await db.SaveChangesAsync();
 
-        // Serie/número fuera de los rangos reales (POS/A/ERP) para no chocar con el
-        // índice único (entidad, sucursal, serie, número).
+        // El id de "venta a cliente" no es estable entre instalaciones (identity):
+        // se resuelve por código y solo se cae al id histórico si la tabla está vacía.
+        var tipoMovimientoId = await db.TipoMovimientos.AsNoTracking()
+            .Where(t => t.Codigo == "VENTA" || t.Codigo == "VENTA_POS")
+            .OrderBy(t => t.Id)
+            .Select(t => (int?)t.Id)
+            .FirstOrDefaultAsync()
+            ?? await db.TipoMovimientos.AsNoTracking()
+                .Where(t => t.Naturaleza == "SALIDA" && t.AfectaCosto)
+                .OrderBy(t => t.Id)
+                .Select(t => (int?)t.Id)
+                .FirstOrDefaultAsync()
+            ?? TipoMovimientoVentaACliente;
+
+        // P0.2: el servidor exige que la numeración caiga dentro de un bloque del
+        // dispositivo. La serie TST no se usa en producción y cada test reserva su propio
+        // bloque numérico, así que no choca con el índice único (entidad, sucursal, serie,
+        // número) ni con los rangos reales POS/A/ERP.
         var serie = "TST";
-        var numero = "T" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant();
+        var numeroDesde = Random.Shared.NextInt64(100_000_000, 900_000_000);
+        var numero = numeroDesde.ToString();
+
+        db.PosRangoNumeracions.Add(new PosRangoNumeracion
+        {
+            Id = Guid.NewGuid(),
+            DispositivoPosId = sesion.DispositivoPosId,
+            TipoDocumento = "FACTURA_VENTA",
+            Serie = serie,
+            NumeroDesde = numeroDesde,
+            NumeroHasta = numeroDesde + 999,
+            NumeroSiguienteLocal = numeroDesde,
+            AsignadoEn = DateTimeOffset.UtcNow,
+            Agotado = false
+        });
+        await db.SaveChangesAsync();
 
         return new ContextoVenta(
             sesion.EntidadId,
@@ -80,7 +115,8 @@ public static class PosVentaFixture
             existenciaInicial,
             existencia.CostoPromedio,
             serie,
-            numero);
+            numero,
+            tipoMovimientoId);
     }
 
     /// <summary>
@@ -117,6 +153,32 @@ public static class PosVentaFixture
         await db.SaveChangesAsync();
     }
 
+    public static async Task ConfigurarSobregiroAsync(AppDbContext db, ContextoVenta ctx, bool permite)
+    {
+        var hoy = DateOnly.FromDateTime(DateTime.Today);
+        var parametro = await db.ParametroSistemas
+            .FirstOrDefaultAsync(p => p.EntidadId == ctx.EntidadId && p.Codigo == "POS_PERMITE_SOBREGIRO" && p.VigenteDesde == hoy);
+
+        if (parametro is null)
+        {
+            db.ParametroSistemas.Add(new ParametroSistema
+            {
+                EntidadId = ctx.EntidadId,
+                Codigo = "POS_PERMITE_SOBREGIRO",
+                Valor = permite ? "true" : "false",
+                TipoDato = "STRING",
+                Descripcion = "Permite facturar POS con existencia insuficiente (prueba)",
+                VigenteDesde = hoy
+            });
+        }
+        else
+        {
+            parametro.Valor = permite ? "true" : "false";
+        }
+
+        await db.SaveChangesAsync();
+    }
+
     public static decimal Total(decimal cantidad, decimal precioUnitario, decimal descuentoPorcentaje = 0m, decimal impuestoPorcentaje = 0m)
     {
         var bruto = cantidad * precioUnitario;
@@ -145,7 +207,7 @@ public static class PosVentaFixture
             SucursalId = ctx.SucursalId,
             ClienteId = ctx.ClienteId,
             AlmacenId = ctx.AlmacenId,
-            TipoMovimientoId = TipoMovimientoVentaACliente,
+            TipoMovimientoId = ctx.TipoMovimientoId,
             NumeroFactura = numeroFactura ?? ctx.NumeroFactura,
             Serie = ctx.Serie,
             Fecha = DateTimeOffset.UtcNow,
