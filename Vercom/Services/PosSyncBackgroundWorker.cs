@@ -5,6 +5,14 @@ namespace VERCOM.Services;
 
 public class PosSyncBackgroundWorker : BackgroundService
 {
+    // S6: un conflicto que el servicio no puede resolver solo (numeración fuera del
+    // bloque del dispositivo, sin bloque, sesión cerrada...) dejaba la venta PENDIENTE
+    // para siempre, reintentada en cada barrido y bloqueando el cierre de caja en el
+    // servidor. Se reintenta unos barridos por si un administrador lo corrige (asignar
+    // el bloque, crear la fila de existencia) y después se marca ERROR con el motivo,
+    // visible para el operador y sin bloquear el cierre.
+    private const int MaxIntentosPorConflicto = 10;
+
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<PosSyncBackgroundWorker> _logger;
 
@@ -86,9 +94,24 @@ public class PosSyncBackgroundWorker : BackgroundService
 
         if (result.Conflict)
         {
-            // Carrera entre el worker y el endpoint JWT: la transacción del servicio es
-            // SERIALIZABLE y reintenta 1205; se deja PENDIENTE para el siguiente barrido
-            // en vez de marcarla ERROR.
+            // Conflicto = no facturable ahora mismo. Puede ser transitorio (carrera
+            // worker-vs-API con 1205 agotado) o permanente (fuera de rango, sin bloque,
+            // sesión cerrada): en ambos casos se deja PENDIENTE para el siguiente
+            // barrido contando el intento y conservando el motivo; al agotar los
+            // intentos pasa a ERROR para no bloquear la cola ni el cierre (S6). Sin
+            // motivo (la fila ya salió de PENDIENTE por otra vía) no se toca.
+            if (result.Error is null || pending.Estado != "PENDIENTE") return;
+
+            pending.IntentosProcesamiento++;
+            pending.MensajeError = result.Error;
+            if (pending.IntentosProcesamiento >= MaxIntentosPorConflicto)
+            {
+                pending.Estado = "ERROR";
+                _logger.LogWarning(
+                    "POS: venta pendiente {PendienteId} en ERROR tras {Intentos} intentos por conflicto: {Error}",
+                    pending.Id, pending.IntentosProcesamiento, result.Error);
+            }
+            await context.SaveChangesAsync(ct);
             return;
         }
 
