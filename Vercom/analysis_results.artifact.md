@@ -42,7 +42,7 @@ Se ha realizado una revisión exhaustiva del estado actual del sistema VERCOM El
 - **RF-42:** Consumo, entrada de PT, asientos de conversión/WIP y reversión están integrados; falta certificar la configuración contable de todas las entidades.
 - **RF-43:** Desviaciones MP/MO/GIF se calculan y revierten en pruebas SQL; falta reconciliación financiera periódica con datos reales.
 - **Complementarios:** Planes, mermas, mantenimiento contabilizado y generación de órdenes forman un flujo funcional. Faltan validar costos reales y casos contables por entidad.
-- **Estimación funcional ponderada:** 84%. Ver criterios, pesos y pendientes en [Docs/PRODUCCION-TESTING.md](Docs/PRODUCCION-TESTING.md). La suite completa contiene 157 pruebas aprobadas en la validación local; las transacciones contables reales siguen requiriendo SQL Server.
+- **Estimación funcional ponderada:** 84%. Ver criterios, pesos y pendientes en [Docs/PRODUCCION-TESTING.md](Docs/PRODUCCION-TESTING.md). La suite completa contiene 161 pruebas aprobadas en la validación local; las transacciones contables reales siguen requiriendo SQL Server.
 
 ### Módulo 5: Comercial
 - **RF-50 (Contratos):** Los contratos económicos son obligatorios para ventas mayoristas y el sistema bloquea operaciones fuera de contrato.

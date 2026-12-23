@@ -91,6 +91,13 @@ public sealed class PosConfigService
         var permiteSobregiro = string.IsNullOrWhiteSpace(sobregiroConfigurado)
             || sobregiroConfigurado.Trim().ToLowerInvariant() is not ("false" or "0" or "no" or "falso");
 
+        // Datos para los QR de pago (Transfermovil/Enzona): parametros por entidad.
+        var tarjetaTm = (await _parametros.ObtenerValorVigenteAsync(device.EntidadId, "POS_TARJETA_TRANSFERMOVIL"))?.Trim() ?? string.Empty;
+        var telefonoTm = (await _parametros.ObtenerValorVigenteAsync(device.EntidadId, "POS_TELEFONO_TRANSFERMOVIL"))?.Trim() ?? string.Empty;
+        var comercioEnzona = (await _parametros.ObtenerValorVigenteAsync(device.EntidadId, "POS_COMERCIO_ENZONA"))?.Trim() ?? string.Empty;
+        var conceptoQr = (await _parametros.ObtenerValorVigenteAsync(device.EntidadId, "POS_CONCEPTO_QR"))?.Trim();
+        if (string.IsNullOrWhiteSpace(conceptoQr)) conceptoQr = "Venta POS";
+
         return new DispositivoConfigDto
         {
             EntidadId = device.EntidadId,
@@ -111,7 +118,11 @@ public sealed class PosConfigService
             TipoMovimientoVenta = tipoMovimiento?.Id ?? 1,
             ClienteConsumidorFinalId = clienteCF?.Id ?? Guid.Empty,
             Serie = serie,
-            PermiteSobregiro = permiteSobregiro
+            PermiteSobregiro = permiteSobregiro,
+            TarjetaTransfermovil = tarjetaTm,
+            TelefonoTransfermovil = telefonoTm,
+            ComercioEnzona = comercioEnzona,
+            ConceptoQr = conceptoQr
         };
     }
 

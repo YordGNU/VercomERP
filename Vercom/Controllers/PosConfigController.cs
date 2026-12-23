@@ -51,4 +51,55 @@ public sealed class PosConfigController : ControllerBase
             ? NotFound(new { message = "El dispositivo POS no existe, está inactivo o no pertenece a su entidad." })
             : Ok(config);
     }
+
+    /// <summary>
+    /// QR de pago para el terminal web: mismo texto que genera el Android
+    /// (`QrPaymentHelper`) con los datos de los parametros POS_* de la entidad del
+    /// dispositivo, renderizado a PNG aqui mismo (el navegador no trae libreria QR).
+    /// </summary>
+    [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
+    [HttpGet("qr")]
+    public async Task<ActionResult> GetQr(
+        [FromQuery] Guid dispositivoPosId,
+        [FromQuery] string tipo,
+        [FromQuery] decimal monto,
+        CancellationToken cancellationToken = default)
+    {
+        if (dispositivoPosId == Guid.Empty) return BadRequest(new { message = "dispositivoPosId es obligatorio." });
+        var tipoNormalizado = (tipo ?? string.Empty).Trim().ToUpperInvariant();
+        if (tipoNormalizado is not ("TRANSFERMOVIL" or "ENZONA"))
+            return BadRequest(new { message = "Tipo de QR no soportado: use TRANSFERMOVIL o ENZONA." });
+        if (monto <= 0) return BadRequest(new { message = "El monto del QR debe ser mayor que cero." });
+
+        Guid? entidadId = null;
+        if (!User.IsInRole("MASTER") && Guid.TryParse(User.FindFirstValue("EntidadId"), out var entidad) && entidad != Guid.Empty)
+            entidadId = entidad;
+
+        var config = await _service.GetConfiguracionPorDispositivoAsync(dispositivoPosId, entidadId, cancellationToken);
+        if (config is null)
+            return NotFound(new { message = "El dispositivo POS no existe, está inactivo o no pertenece a su entidad." });
+
+        string texto;
+        if (tipoNormalizado == "TRANSFERMOVIL")
+        {
+            if (string.IsNullOrWhiteSpace(config.TarjetaTransfermovil))
+                return BadRequest(new { message = "La tarjeta de Transfermóvil no está configurada (parámetro POS_TARJETA_TRANSFERMOVIL)." });
+            texto = PosQrHelper.Transfermovil(config.TarjetaTransfermovil, config.TelefonoTransfermovil);
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(config.ComercioEnzona))
+                return BadRequest(new { message = "El comercio de Enzona no está configurado (parámetro POS_COMERCIO_ENZONA)." });
+            texto = PosQrHelper.Enzona(config.ComercioEnzona, monto, config.ConceptoQr);
+        }
+
+        var png = PosQrHelper.Png(texto);
+        return Ok(new
+        {
+            tipo = tipoNormalizado,
+            texto,
+            monto,
+            imagenPng = "data:image/png;base64," + Convert.ToBase64String(png)
+        });
+    }
 }

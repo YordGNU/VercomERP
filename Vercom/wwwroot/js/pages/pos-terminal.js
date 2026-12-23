@@ -53,6 +53,7 @@
         mixedMethod: document.getElementById('posMixedMethod'),
         mixedAmount: document.getElementById('posMixedAmount'),
         reference: document.getElementById('posReference'),
+        qrButton: document.getElementById('posQrButton'),
         cash: document.getElementById('posCash'),
         change: document.getElementById('posChange'),
         checkout: document.getElementById('posCheckout'),
@@ -450,8 +451,9 @@
     async function registrarMovimientoInventario(producto, tipo) {
         if (!state.config || state.busy) return;
         const esEntrada = tipo === 'ENTRADA';
+        const corto = { ENTRADA: 'Entrada', MERMA: 'Merma', DEVOLUCION_ALMACEN: 'Devolución a almacén' }[tipo] || tipo;
         const result = await Swal.fire({
-            title: (esEntrada ? 'Entrada' : 'Merma') + ' de inventario',
+            title: corto + ' de inventario',
             html: '<div class="text-start">' +
                 '<label class="form-label small text-uppercase fw-bold">Producto</label>' +
                 '<div class="mb-2 fw-bold">' + esc(producto.nombre) + ' <span class="text-muted fw-normal">(' + esc(producto.codigo) + ')</span></div>' +
@@ -462,7 +464,7 @@
                 '<input id="posInvNota" type="text" class="form-control" maxlength="200" placeholder="' + (esEntrada ? 'Referencia de la entrada' : 'Motivo de la merma') + '">' +
                 '</div>',
             showCancelButton: true,
-            confirmButtonText: esEntrada ? 'Registrar entrada' : 'Registrar merma',
+            confirmButtonText: 'Registrar ' + corto.toLowerCase(),
             cancelButtonText: 'Cancelar',
             focusConfirm: false,
             preConfirm: function () {
@@ -494,7 +496,7 @@
                     fecha: new Date().toISOString()
                 })
             });
-            toast('success', (esEntrada ? 'Entrada' : 'Merma') + ' registrada ' + (mov.numeroDocumento || ''));
+            toast('success', corto + ' registrada ' + (mov.numeroDocumento || ''));
             await loadProducts();
             // El tope de cantidad del carrito sigue la foto nueva de existencias.
             state.cart.forEach(function (l) {
@@ -563,6 +565,7 @@
                         '<div class="d-flex gap-1 mt-1">' +
                         '<button type="button" class="btn btn-sm btn-outline-success flex-fill pos-inv-btn" data-tipo="ENTRADA" title="Registrar entrada de inventario">Entrada</button>' +
                         '<button type="button" class="btn btn-sm btn-outline-danger flex-fill pos-inv-btn" data-tipo="MERMA" title="Registrar merma">Merma</button>' +
+                        '<button type="button" class="btn btn-sm btn-outline-warning flex-fill pos-inv-btn" data-tipo="DEVOLUCION_ALMACEN" title="Devolver al almacén">Dev. almacén</button>' +
                         '</div>' : '') +
                 '</div>';
             const addBtn = card.querySelector('.pos-add-btn');
@@ -676,6 +679,8 @@
         el.transferFields.classList.toggle('d-none', metodo === 'EFECTIVO');
         el.mixedMethodWrap.classList.toggle('d-none', metodo !== 'MIXTO');
         el.mixedAmount.textContent = moneyC(mixedTransferCentavos());
+        const tipoQr = metodo === 'MIXTO' ? el.mixedMethod.value : metodo;
+        el.qrButton.classList.toggle('d-none', tipoQr !== 'TRANSFERMOVIL' && tipoQr !== 'ENZONA');
         updateCheckout();
     }
 
@@ -697,6 +702,32 @@
             ? '<span class="spinner-border spinner-border-sm me-2"></span>Procesando…'
             : '<i class="ti ti-cash-banknote me-1"></i>COBRAR';
         updateCheckout();
+    }
+
+    // QR de pago (Transfermovil/Enzona) generado en el servidor con los parametros
+    // POS_* de la entidad: mismo texto que escanea el cliente desde Android.
+    async function mostrarQrPago() {
+        if (!state.config || state.busy) return;
+        const metodo = paymentMethod();
+        const tipo = metodo === 'MIXTO' ? el.mixedMethod.value : metodo;
+        if (tipo !== 'TRANSFERMOVIL' && tipo !== 'ENZONA') return;
+        const montoC = metodo === 'MIXTO' ? mixedTransferCentavos() : cartTotalCentavos();
+        if (montoC <= 0) { toast('warning', 'Agregue artículos a la venta.'); return; }
+        try {
+            const qr = await api('/config/qr?dispositivoPosId=' + encodeURIComponent(state.config.dispositivoPosId) +
+                '&tipo=' + tipo + '&monto=' + aUnidades(montoC).toFixed(2));
+            Swal.fire({
+                title: 'QR de pago',
+                html: '<div class="text-center">' +
+                    '<img src="' + qr.imagenPng + '" class="img-fluid" style="max-width:280px" alt="QR de pago">' +
+                    '<div class="fw-bold mt-2">' + moneyC(montoC) + ' ' + esc(state.config.monedaBase || 'CUP') + '</div>' +
+                    '<div class="text-muted small mt-1" style="word-break:break-all">' + esc(qr.texto) + '</div>' +
+                    '</div>',
+                confirmButtonText: 'Cerrar'
+            });
+        } catch (e) {
+            fail(e.message);
+        }
     }
 
     function newIdempotencyKey() {
@@ -1227,6 +1258,7 @@
         });
 
         el.cash.addEventListener('input', updateChange);
+        if (el.qrButton) el.qrButton.addEventListener('click', mostrarQrPago);
         el.checkout.addEventListener('click', checkout);
 
         document.addEventListener('keydown', function (e) {

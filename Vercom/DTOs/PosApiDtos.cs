@@ -210,6 +210,11 @@ public sealed class DispositivoConfigDto
     public Guid ClienteConsumidorFinalId { get; init; }
     public string Serie { get; init; } = "A";
     public bool PermiteSobregiro { get; init; } = true;
+    // Datos QR de pago (parametros POS_* por entidad; vacios si no estan configurados).
+    public string TarjetaTransfermovil { get; init; } = string.Empty;
+    public string TelefonoTransfermovil { get; init; } = string.Empty;
+    public string ComercioEnzona { get; init; } = string.Empty;
+    public string ConceptoQr { get; init; } = "Venta POS";
 }
 
 public sealed class DevolucionPosLineaRequest

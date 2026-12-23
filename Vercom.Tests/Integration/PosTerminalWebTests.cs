@@ -315,6 +315,71 @@ public class PosTerminalWebTests
         await tx.RollbackAsync();
     }
 
+    [Fact]
+    public void ElQrDeTransfermovilUsaElMismoFormatoQueAndroid()
+    {
+        // Espejo de QrPaymentHelper.generateTransfermovilQrString (Android): solo digitos.
+        Assert.Equal("TRANSFERMOVIL_ETECSA,TRANSFERENCIA,9200123456789012,5355561829",
+            PosQrHelper.Transfermovil("9200 1234 5678 9012", "+53 5556-1829"));
+    }
+
+    [Fact]
+    public void ElQrDeEnzonaLlevaMontoYDescripcionEscapada()
+    {
+        Assert.Equal("enzona://payment/pay?merchant_id=COM-123&amount=250.50&description=Venta%20POS",
+            PosQrHelper.Enzona("COM-123", 250.5m, "Venta POS"));
+        Assert.StartsWith("enzona://payment/pay?merchant_id=COM-123&amount=10.00&description=Venta%20POS",
+            PosQrHelper.Enzona("COM-123", 10m, null));
+    }
+
+    [Fact]
+    public void ElPngDelQrEsUnPngValido()
+    {
+        var png = PosQrHelper.Png("TRANSFERMOVIL_ETECSA,TRANSFERENCIA,9200123456789012,55561829");
+        Assert.True(png.Length > 100);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, png.Take(4).ToArray());
+    }
+
+    [DbFact(RequiereDatosBase = true)]
+    public async Task LaConfiguracionExponeLosDatosQrDeLosParametros()
+    {
+        await using var db = TestDb.Create();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var sesion = await PosFixture.CrearSesionAsync(db);
+        var device = await db.DispositivoPos.AsNoTracking().FirstAsync(d => d.Id == sesion.DispositivoPosId);
+        var config = new PosConfigService(db, new ParametroSistemaService(db));
+
+        var hoy = DateOnly.FromDateTime(DateTime.Today);
+        foreach (var (codigo, valor) in new[]
+        {
+            ("POS_TARJETA_TRANSFERMOVIL", "9200 1234 5678 9012"),
+            ("POS_TELEFONO_TRANSFERMOVIL", "55561829"),
+            ("POS_COMERCIO_ENZONA", "COM-123"),
+            ("POS_CONCEPTO_QR", "Pago de venta")
+        })
+        {
+            db.ParametroSistemas.Add(new ParametroSistema
+            {
+                EntidadId = device.EntidadId,
+                Codigo = codigo,
+                Valor = valor,
+                TipoDato = "STRING",
+                Descripcion = "QR (prueba)",
+                VigenteDesde = hoy
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var cfg = await config.GetConfiguracionPorDispositivoAsync(sesion.DispositivoPosId, device.EntidadId, CancellationToken.None);
+        Assert.NotNull(cfg);
+        Assert.Equal("9200 1234 5678 9012", cfg!.TarjetaTransfermovil);
+        Assert.Equal("55561829", cfg.TelefonoTransfermovil);
+        Assert.Equal("COM-123", cfg.ComercioEnzona);
+        Assert.Equal("Pago de venta", cfg.ConceptoQr);
+
+        await tx.RollbackAsync();
+    }
+
     private static FacturaVentum FacturaDePrueba(PosFixture.SesionPos sesion, DispositivoPo device, Cliente cliente, string serie, string numero) => new()
     {
         Id = Guid.NewGuid(),
