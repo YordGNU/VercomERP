@@ -67,9 +67,10 @@ public sealed class PosCatalogoController : ControllerBase
     }
 
     [HttpGet("clientes")]
-    public async Task<ActionResult> GetClientes([FromQuery] Guid entidadId, CancellationToken cancellationToken = default)
+    public async Task<ActionResult> GetClientes(CancellationToken cancellationToken = default)
     {
-        if (entidadId == Guid.Empty) return BadRequest("entidadId es obligatorio.");
+        var entidadIdRaw = User.FindFirstValue("EntidadId");
+        if (!Guid.TryParse(entidadIdRaw, out var entidadId) || entidadId == Guid.Empty) return Unauthorized();
         return Ok(await _service.GetClientesAsync(entidadId, cancellationToken));
     }
 

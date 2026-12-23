@@ -70,6 +70,7 @@ public sealed class PosSincronizacionController : ControllerBase
     }
 
     [HttpPost("ventas")]
+    [Authorize(Policy = "vender")]
     public async Task<ActionResult<VentaPosPendienteDto>> Recibir([FromBody] RecibirVentaPosRequest request, CancellationToken cancellationToken = default)
     {
         if (TieneDescuento(request.Venta) && !Puede("aplicar_descuento"))
@@ -110,6 +111,7 @@ public sealed class PosSincronizacionController : ControllerBase
     // también GET para no romper a otros consumidores que ya lo invocan así.
     [HttpGet("ventas/{dispositivoPosId:guid}/{idempotencyKey}/procesar")]
     [HttpPost("ventas/{dispositivoPosId:guid}/{idempotencyKey}/procesar")]
+    [Authorize(Policy = "vender")]
     public async Task<ActionResult<VentaPosPendienteDto>> Procesar(Guid dispositivoPosId, string idempotencyKey, CancellationToken cancellationToken = default)
     {
         var result = await _service.ProcesarAsync(dispositivoPosId, idempotencyKey, cancellationToken);

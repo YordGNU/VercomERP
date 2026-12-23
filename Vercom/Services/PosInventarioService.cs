@@ -258,6 +258,8 @@ public sealed class PosInventarioService
             return (null, "Dispositivo POS no encontrado en esta entidad.", true, false);
 
         var almacenId = request.AlmacenId is Guid a && a != Guid.Empty ? a : device.AlmacenId;
+        if (almacenId != device.AlmacenId)
+            return (null, "El almacén del movimiento no coincide con el asignado al dispositivo POS.", true, false);
         var almacenValido = await _db.Almacens.IgnoreQueryFilters().AsNoTracking()
             .AnyAsync(x => x.Id == almacenId && x.EntidadId == device.EntidadId && x.Activo, cancellationToken);
         if (!almacenValido)

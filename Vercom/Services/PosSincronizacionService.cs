@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using VERCOM.DTOs;
@@ -60,7 +61,14 @@ public sealed class PosSincronizacionService
         if (!validSession) return (null, "La sesión POS no existe o no está abierta.", true, false);
 
         var existing = await FindAsync(request.DispositivoPosId, request.IdempotencyKey, cancellationToken);
-        if (existing is not null) return (Map(existing), null, false, false);
+        if (existing is not null)
+        {
+            // Misma clave con otro contenido = conflicto (un reintento legitimo reenvia
+            // lo mismo; comparar semantico porque el formato del JSON puede variar).
+            if (!MismoContenidoVenta(existing.PayloadJson, request.Venta))
+                return (null, "La clave idempotente ya fue usada con otro contenido de venta.", true, false);
+            return (Map(existing), null, false, false);
+        }
 
         // Validación temprana del contenido: una venta inválida (pago que no cuadra, total cero,
         // medio no admitido) se rechaza aquí y no se encola. Antes quedaba PENDIENTE y, hasta que
@@ -78,6 +86,8 @@ public sealed class PosSincronizacionService
 
         var validation = Validate(payload);
         if (validation is not null) return (null, validation, false, false);
+        if (payload!.EntidadId != device.EntidadId || payload.SucursalId != device.SucursalId || payload.AlmacenId != device.AlmacenId)
+            return (null, "La venta no corresponde a la entidad, sucursal y almacén del dispositivo POS.", true, false);
 
         var pending = new PosVentaPendiente
         {
@@ -103,16 +113,22 @@ public sealed class PosSincronizacionService
 
     public async Task<VentaPosPendienteDto?> EstadoAsync(Guid deviceId, string key, CancellationToken cancellationToken)
     {
+        var device = await _db.DispositivoPos.AsNoTracking().FirstOrDefaultAsync(x => x.Id == deviceId, cancellationToken);
+        if (device is null || (EntidadSolicitante() is Guid entidad && device.EntidadId != entidad)) return null;
         var consulta = _db.PosVentaPendientes.AsNoTracking()
             .Where(x => x.DispositivoPosId == deviceId && x.IdempotencyKey == key);
-        if (EntidadSolicitante() is Guid entidad)
-            consulta = consulta.Where(x => x.DispositivoPos.EntidadId == entidad);
+        if (EntidadSolicitante() is Guid entidadSolicitante)
+            consulta = consulta.Where(x => x.DispositivoPos.EntidadId == entidadSolicitante);
         return Map(await consulta.FirstOrDefaultAsync(cancellationToken));
     }
 
     public async Task<IReadOnlyList<VentaPosPendienteDto>> PendientesAsync(Guid deviceId, CancellationToken cancellationToken)
     {
         if (deviceId == Guid.Empty) return Array.Empty<VentaPosPendienteDto>();
+        var device = await _db.DispositivoPos.AsNoTracking().FirstOrDefaultAsync(x => x.Id == deviceId, cancellationToken);
+        if (device is null || (EntidadSolicitante() is Guid entidad && device.EntidadId != entidad))
+            return Array.Empty<VentaPosPendienteDto>();
+
         var items = await _db.PosVentaPendientes.AsNoTracking()
             .Where(x => x.DispositivoPosId == deviceId && (x.Estado == "PENDIENTE" || x.Estado == "ERROR"))
             .OrderByDescending(x => x.FechaRecibidoServidor)
@@ -123,6 +139,10 @@ public sealed class PosSincronizacionService
     public async Task<(bool Succeeded, string Message)> DescartarAsync(Guid deviceId, string idempotencyKey, CancellationToken cancellationToken)
     {
         if (deviceId == Guid.Empty || string.IsNullOrWhiteSpace(idempotencyKey)) return (false, "Dispositivo y clave son obligatorios.");
+        var device = await _db.DispositivoPos.AsNoTracking().FirstOrDefaultAsync(x => x.Id == deviceId, cancellationToken);
+        if (device is null || (EntidadSolicitante() is Guid entidad && device.EntidadId != entidad))
+            return (false, "Dispositivo POS no encontrado.");
+
         var pending = await _db.PosVentaPendientes.FirstOrDefaultAsync(x => x.DispositivoPosId == deviceId && x.IdempotencyKey == idempotencyKey, cancellationToken);
         if (pending is null) return (false, "Venta pendiente no encontrada.");
         if (pending.Estado == "PROCESADO") return (false, "La venta ya fue procesada; no se puede descartar.");
@@ -433,7 +453,7 @@ public sealed class PosSincronizacionService
 
         var device = await _db.DispositivoPos.AsNoTracking().IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == deviceId, cancellationToken);
         var entidadSolicitante = EntidadSolicitante();
-        if (device is null || device.EntidadId != data.EntidadId || device.AlmacenId != data.AlmacenId ||
+        if (device is null || device.EntidadId != data.EntidadId || device.SucursalId != data.SucursalId || device.AlmacenId != data.AlmacenId ||
             (entidadSolicitante is Guid ent && device.EntidadId != ent))
             return (null, "La venta no corresponde al dispositivo POS.", true);
 
@@ -948,7 +968,7 @@ public sealed class PosSincronizacionService
         if (request.Lineas.Count == 0 || request.Lineas.Any(l => l.FacturaDetalleId == Guid.Empty || l.Cantidad <= 0))
             return (null, "Indique al menos un artículo con cantidad mayor que cero.");
 
-        var formas = new[] { "EFECTIVO", "TRANSFERMOVIL", "ENZONA", "TRANSFERENCIA_BANCARIA", "CHEQUE" };
+        var formas = new[] { "EFECTIVO", "TRANSFERMOVIL", "ENZONA", "TRANSFERENCIA_BANCARIA", "TARJETA", "CHEQUE" };
         if (!formas.Contains(request.FormaPagoReembolso))
             return (null, "La forma de reembolso no es válida.");
 
@@ -1162,6 +1182,35 @@ public sealed class PosSincronizacionService
         return id == Guid.Empty ? null : id;
     }
 
+    // Igualdad semantica del payload guardado frente al reenviado: el reintento de un
+    // cliente puede variar el formato (espacios, orden) sin cambiar la venta. Se ignora
+    // la fecha de emision: un cliente que reconstruye el payload al reintentar le pone
+    // la hora actual, y eso no convierte el reintento en otra venta (lo que identifica
+    // el contenido es numeracion, referencias, lineas y pagos).
+    private static bool MismoContenidoVenta(string? guardado, JsonElement nuevo)
+    {
+        if (string.IsNullOrEmpty(guardado)) return false;
+        try
+        {
+            return JsonNode.DeepEquals(SinFecha(JsonNode.Parse(guardado)), SinFecha(JsonNode.Parse(nuevo.GetRawText())));
+        }
+        catch (JsonException)
+        {
+            return string.Equals(guardado, nuevo.GetRawText(), StringComparison.Ordinal);
+        }
+    }
+
+    private static JsonNode? SinFecha(JsonNode? nodo)
+    {
+        if (nodo is JsonObject objeto)
+        {
+            foreach (var nombre in objeto.Select(x => x.Key)
+                         .Where(k => string.Equals(k, "fecha", StringComparison.OrdinalIgnoreCase)).ToList())
+                objeto.Remove(nombre);
+        }
+        return nodo;
+    }
+
     private async Task<PosVentaPendiente?> FindAsync(Guid deviceId, string key, CancellationToken token) =>
         await _db.PosVentaPendientes.AsNoTracking().FirstOrDefaultAsync(x => x.DispositivoPosId == deviceId && x.IdempotencyKey == key, token);
 
@@ -1240,7 +1289,7 @@ public sealed class PosSincronizacionService
         // dejaría la deuda invisible en cartera. Se rechaza hasta que exista ese flujo.
         if (sale.Pagos.Any(x => x.FormaPago == "CREDITO"))
             return "El POS no admite ventas a crédito; cobre el total de la venta.";
-        var paymentTypes = new[] { "EFECTIVO", "TRANSFERMOVIL", "ENZONA", "TRANSFERENCIA_BANCARIA", "CHEQUE" };
+        var paymentTypes = new[] { "EFECTIVO", "TRANSFERMOVIL", "ENZONA", "TRANSFERENCIA_BANCARIA", "TARJETA", "CHEQUE" };
         if (sale.Lineas.Any(x => x.ProductoId == Guid.Empty || x.Cantidad <= 0 || x.PrecioUnitario < 0 ||
             x.DescuentoPorcentaje is < 0 or > 100 || x.ImpuestoPorcentaje is < 0 or > 100))
             return "La venta contiene líneas inválidas.";

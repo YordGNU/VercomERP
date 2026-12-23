@@ -21,7 +21,7 @@ La ponderación equivale a: $20\%\times85\% + 25\%\times92\% + 25\%\times78\% + 
 - Reconciliar costos reales de MP, MO y GIF contra nómina y movimiento de materias primas.
 - Mantener y ampliar las pruebas SQL de producción, merma, mantenimiento y generación parcial desde plan.
 
-**Cobertura automatizada medida, métrica separada:** `ProductionService.cs` 13,19% de líneas (89/675); servicio y controladores principales de Producción 9,75% (89/913). La suite completa actual contiene 126 pruebas aprobadas; dentro de ella existen 15 pruebas de integración de Producción. Las transacciones contables reales siguen requiriendo SQL Server.
+**Cobertura automatizada medida, métrica separada:** `ProductionService.cs` 13,19% de líneas (89/675); servicio y controladores principales de Producción 9,75% (89/913). La suite completa actual contiene 157 pruebas aprobadas; dentro de ella existen 15 pruebas de integración de Producción. Las transacciones contables reales siguen requiriendo SQL Server.
 
 ## Ejecutar pruebas
 
@@ -55,7 +55,7 @@ dotnet test Vercom.Tests/Vercom.Tests.csproj
 
 No guardes credenciales de prueba en el repositorio. Los tests de integración hacen rollback de sus transacciones, pero usan una base con el esquema y datos semilla requeridos por los fixtures. Ejecútalos contra una base dedicada de pruebas, no contra producción.
 
-La CI ejecuta `dotnet test` sin SQL Server; por ello ejecuta las pruebas unitarias y muestra como omitidas las pruebas `DbFact` que necesitan el motor. La ejecución local verificada en esta sesión fue 126/126 pruebas aprobadas en Release.
+La CI ejecuta `dotnet test` sin SQL Server; por ello ejecuta las pruebas unitarias y muestra como omitidas las pruebas `DbFact` que necesitan el motor. La ejecución local verificada al 23-12-2026 fue 157/157 pruebas aprobadas en Release.
 
 ## Preparación contable de Producción
 
