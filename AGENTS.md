@@ -581,6 +581,12 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - Verificado: ejecucion del JS en Edge headless sin errores de sintaxis, `PosTerminalWebTests` 9 PASS, smoke por API de la busqueda (`search=Agua` y `search=P-004` devuelven P-004) e imagen `vercom-erp:2.1.6` desplegada (healthy; el JS servido contiene `searchApplied`). Sin cambios de servidor.
 - Queda en la lista: favoritos por navegador y no por usuario, paridad de inventario/QR con Android.
 
+## Terminal web POS: favoritos por usuario y dispositivo (2026-12-23; imagen 2.1.7)
+
+- Los favoritos del terminal vivian en una unica clave de `localStorage` (`posFavorites`): en un equipo compartido se mezclaban entre cajeros. Ahora la clave es `posFavorites:<userId>:<dispositivoPosId>`, se cargan al seleccionar el terminal (`cargarFavoritos`, tras tener `state.user` del token y la config del dispositivo) y la clave vieja global se migra una vez al nuevo espacio y se borra.
+- Verificado: ejecucion del JS en Edge headless sin errores de sintaxis, `PosTerminalWebTests` 9 PASS e imagen `vercom-erp:2.1.7` desplegada (healthy; el JS servido contiene `posFavorites:`). Sin cambios de servidor.
+- Queda en la lista: paridad de inventario/QR con Android.
+
 ## PR #1 cerrado (2026-12-22)
 
 - El PR `develop -> master` llevaba abierto con `develop` 73 commits detras de master y solo 1 propio (`2d9bfa0`, chore que elimina artefactos HTTP ya ausentes en master), y sin checks porque el workflow `ci.yml` llego en master tras la divergencia y no existia en el head.

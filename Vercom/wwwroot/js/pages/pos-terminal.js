@@ -22,7 +22,8 @@
         searchSeq: 0,
         categories: [],
         selectedCategory: null,
-        favorites: (function () { try { return new Set(JSON.parse(localStorage.getItem('posFavorites') || '[]')); } catch (e) { return new Set(); } })(),
+        // Se carga por usuario+dispositivo al seleccionar terminal (cargarFavoritos).
+        favorites: new Set(),
         // Productos devueltos por la ultima consulta (categoria y/o busqueda en el
         // servidor); sin categoria ni busqueda no se descarga el almacen completo.
         products: [],
@@ -190,6 +191,7 @@
             return;
         }
 
+        cargarFavoritos();
         await loadSession();
         await loadCategories();
         // Sin carga inicial de productos: la rejilla espera categoria o busqueda (2+).
@@ -260,9 +262,33 @@
         renderResults();
     }
 
+    // Favoritos por usuario y terminal: en un equipo compartido los del navegador se
+    // mezclaban entre cajeros. La clave vieja global se migra una vez y se borra.
+    function favoritesKey() {
+        const userId = (state.user && state.user.userId) || 'anon';
+        const deviceId = (state.config && state.config.dispositivoPosId) || 'sin-dispositivo';
+        return 'posFavorites:' + userId + ':' + deviceId;
+    }
+
+    function cargarFavoritos() {
+        const key = favoritesKey();
+        try {
+            let raw = localStorage.getItem(key);
+            if (raw === null) {
+                const legacy = localStorage.getItem('posFavorites');
+                if (legacy !== null) {
+                    localStorage.setItem(key, legacy);
+                    localStorage.removeItem('posFavorites');
+                    raw = legacy;
+                }
+            }
+            state.favorites = new Set(JSON.parse(raw || '[]'));
+        } catch (e) { state.favorites = new Set(); }
+    }
+
     function toggleFavorite(id) {
         if (state.favorites.has(id)) state.favorites.delete(id); else state.favorites.add(id);
-        try { localStorage.setItem('posFavorites', JSON.stringify(Array.from(state.favorites))); } catch (e) { }
+        try { localStorage.setItem(favoritesKey(), JSON.stringify(Array.from(state.favorites))); } catch (e) { }
         renderResults();
     }
 
