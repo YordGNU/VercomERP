@@ -567,6 +567,14 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - Pruebas: `PosDispositivoGuardTests` (4: duplicado mismo contenido con otro formato JSON devuelve la existente; duplicado con otro contenido es conflicto; venta de otra sucursal no se recibe; otra entidad no ve estado ni descarta ni lista pendientes). Suite POS 75 PASS, total **157 PASS**.
 - Desplegado como `vercom-erp:2.1.4` (healthy) tras validar por API en la VM: login POS, `GET /catalogo/clientes` sin query (200, entidad del claim), reenvio de la ultima venta procesada con su misma clave (200, la existente) y con contenido alterado (409 "ya fue usada con otro contenido"). Sin cambios de esquema.
 
+## Terminal web POS: centavos, fracciones y pulidos (2026-12-23; imagen 2.1.5)
+
+- **Dinero en centavos enteros** en `pos-terminal.js` (antes `float` con `round2` por linea): el carrito guarda `precioCentavos`, los importes se calculan y suman en centavos y los pagos salen en unidades decimales exactas (`aUnidades`), igual que Android P1.2. El servidor exige pagos = total con tolerancia de solo 0.01. El total de devoluciones tambien se calcula en centavos por linea.
+- **Cantidades fraccionarias**: el campo Cant. admite hasta 3 decimales (productos a granel; antes `Math.floor` y `step=1` lo impedia). El descuento ya no reconstruye la fila al cambiar (se pierde el foco): actualiza solo la celda de importe y el total.
+- Pulidos: cambiar de terminal con el carrito lleno pide confirmacion (antes vaciaba en silencio); el cierre refresca la sesion desde el servidor antes de mostrar el esperado (el worker pudo procesar pendientes entretanto); el contador de pendientes se refresca cada 30 s si la pagina esta visible; se elimino el CSS muerto `.pos-result-item` (el JS usa `.pos-product-card`).
+- Verificado: ejecucion del JS en Edge headless sin errores de sintaxis, `PosTerminalWebTests`+`PosDispositivoGuardTests` 13 PASS, e imagen `vercom-erp:2.1.5` desplegada (healthy; el JS servido contiene la logica de centavos). Sin cambios de servidor. Pendiente de humo visual en navegador por el usuario (fraccion de cantidad y foco del descuento).
+- Queda en la lista de la revision: catalogo completo sin paginar al arrancar, favoritos por navegador y no por usuario, paridad de inventario/QR con Android.
+
 ## PR #1 cerrado (2026-12-22)
 
 - El PR `develop -> master` llevaba abierto con `develop` 73 commits detras de master y solo 1 propio (`2d9bfa0`, chore que elimina artefactos HTTP ya ausentes en master), y sin checks porque el workflow `ci.yml` llego en master tras la divergencia y no existia en el head.

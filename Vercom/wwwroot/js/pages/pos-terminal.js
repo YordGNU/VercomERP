@@ -70,6 +70,12 @@
 
     const money = n => (Number(n) || 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const round2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+    // El dinero del carrito y los pagos se maneja en centavos enteros (como Android P1.2):
+    // el float acumulado descuadraba contra el decimal del servidor (tolerancia 0.01).
+    // El payload sigue saliendo en unidades decimales exactas desde los centavos.
+    const moneyC = centavos => money((Number(centavos) || 0) / 100);
+    const toCentavos = unidades => Math.round((Number(unidades) || 0) * 100);
+    const aUnidades = centavos => (Number(centavos) || 0) / 100;
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     const PAYMENT_LABEL = {
@@ -311,6 +317,10 @@
 
     async function closeShift() {
         if (!state.session) return;
+        // Totales frescos del servidor (el worker pudo procesar pendientes despues de
+        // cargar la pagina): el arqueo no debe mostrar un esperado viejo.
+        await loadSession();
+        if (!state.session || state.session.estado !== 'ABIERTA') return;
         // Si hay ventas pendientes, mostrar el panel para reintentar/descartar antes de cerrar.
         try {
             const pend = await api('/sincronizacion/pendientes?dispositivoPosId=' + encodeURIComponent(state.config.dispositivoPosId));
@@ -382,7 +392,7 @@
                 productoId: product.id,
                 codigo: product.codigo,
                 nombre: product.nombre,
-                precio: precio,
+                precioCentavos: toCentavos(precio),
                 cantidad: 1,
                 descuento: 0,
                 stock: stock
@@ -475,12 +485,12 @@
         });
     }
 
-    function lineImporte(line) {
-        return round2(line.cantidad * line.precio * (1 - (Number(line.descuento) || 0) / 100));
+    function lineImporteCentavos(line) {
+        return Math.round(line.cantidad * line.precioCentavos * (1 - (Number(line.descuento) || 0) / 100));
     }
 
-    function cartTotal() {
-        return round2(state.cart.reduce(function (sum, l) { return sum + lineImporte(l); }, 0));
+    function cartTotalCentavos() {
+        return state.cart.reduce(function (sum, l) { return sum + lineImporteCentavos(l); }, 0);
     }
 
     function renderCart() {
@@ -490,18 +500,18 @@
             el.cartBody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">Sin artículos</td></tr>';
         } else {
             state.cart.forEach(function (line, index) {
-                const imp = lineImporte(line);
+                const impCentavos = lineImporteCentavos(line);
                 const descuento = Number(line.descuento) || 0;
                 const tr = document.createElement('tr');
                 tr.innerHTML =
                     '<td class="ps-3">' +
                         '<div class="fw-bold text-truncate" style="max-width: 200px;">' + esc(line.nombre) + '</div>' +
-                        '<small class="text-muted">' + esc(line.codigo) + ' · ' + money(line.precio) + '</small>' +
+                        '<small class="text-muted">' + esc(line.codigo) + ' · ' + moneyC(line.precioCentavos) + '</small>' +
                     '</td>' +
                     '<td class="text-center">' +
                         '<div class="d-inline-flex align-items-center gap-1">' +
                             '<button type="button" class="btn btn-light btn-icon-sm" data-action="dec" data-index="' + index + '">−</button>' +
-                            '<input type="number" class="form-control form-control-sm pos-qty" data-action="qty" data-index="' + index + '" value="' + line.cantidad + '" min="1" step="1" />' +
+                            '<input type="number" class="form-control form-control-sm pos-qty" data-action="qty" data-index="' + index + '" value="' + line.cantidad + '" min="0" step="0.001" />' +
                             '<button type="button" class="btn btn-light btn-icon-sm" data-action="inc" data-index="' + index + '">+</button>' +
                         '</div>' +
                     '</td>' +
@@ -509,7 +519,7 @@
                         '<input type="number" class="form-control form-control-sm pos-discount" data-action="discount" data-index="' + index + '" value="' + descuento + '" min="0" max="100" step="1"' +
                         (puede('aplicar_descuento') ? '' : ' disabled title="Sin permiso para aplicar descuentos"') + ' />' +
                     '</td>' +
-                    '<td class="text-end fw-bold">' + money(imp) + '</td>' +
+                    '<td class="text-end fw-bold">' + moneyC(impCentavos) + '</td>' +
                     '<td class="text-end pe-3">' +
                         '<button type="button" class="btn btn-sm btn-icon btn-light rounded-circle text-danger" data-action="del" data-index="' + index + '" title="Quitar">' +
                             '<i class="ti ti-x"></i>' +
@@ -519,7 +529,7 @@
             });
         }
 
-        el.total.textContent = money(cartTotal());
+        el.total.textContent = moneyC(cartTotalCentavos());
         updateChange();
         updateCheckout();
     }
@@ -529,33 +539,36 @@
         return checked ? checked.value : 'EFECTIVO';
     }
 
-    function mixedTransfer() {
-        const total = cartTotal();
-        const cash = Number(el.cash.value) || 0;
-        return round2(Math.max(0, total - Math.min(cash, total)));
+    function cashCentavos() {
+        return toCentavos(Number(el.cash.value) || 0);
+    }
+
+    function mixedTransferCentavos() {
+        const totalC = cartTotalCentavos();
+        const cashC = cashCentavos();
+        return Math.max(0, totalC - Math.min(cashC, totalC));
     }
 
     function updateChange() {
-        const total = cartTotal();
+        const totalC = cartTotalCentavos();
         const metodo = paymentMethod();
         const conEfectivo = metodo === 'EFECTIVO' || metodo === 'MIXTO';
-        const cash = Number(el.cash.value) || 0;
-        const change = round2(cash - total);
-        el.change.textContent = money(change);
-        el.change.classList.toggle('text-danger', change < -0.001 && metodo === 'EFECTIVO');
-        el.change.classList.toggle('text-success', change >= -0.001 && cash > 0 && metodo === 'EFECTIVO');
+        const cashC = cashCentavos();
+        const cambioC = cashC - totalC;
+        el.change.textContent = moneyC(cambioC);
+        el.change.classList.toggle('text-danger', cambioC < 0 && metodo === 'EFECTIVO');
+        el.change.classList.toggle('text-success', cambioC >= 0 && cashC > 0 && metodo === 'EFECTIVO');
         el.cashFields.classList.toggle('d-none', !conEfectivo);
         el.transferFields.classList.toggle('d-none', metodo === 'EFECTIVO');
         el.mixedMethodWrap.classList.toggle('d-none', metodo !== 'MIXTO');
-        el.mixedAmount.textContent = money(mixedTransfer());
+        el.mixedAmount.textContent = moneyC(mixedTransferCentavos());
         updateCheckout();
     }
 
     function updateCheckout() {
-        const total = cartTotal();
+        const totalC = cartTotalCentavos();
         const metodo = paymentMethod();
-        const cash = Number(el.cash.value) || 0;
-        const pagoEfectivoOk = metodo !== 'EFECTIVO' || cash + 0.001 >= total;
+        const pagoEfectivoOk = metodo !== 'EFECTIVO' || cashCentavos() >= totalC;
         const canSell = !state.busy
             && state.cart.length > 0
             && !!state.session
@@ -582,24 +595,24 @@
         if (!state.session || state.session.estado !== 'ABIERTA') { fail('Abra la caja para vender.'); return; }
         if (!state.config) { fail('No hay terminal seleccionada.'); return; }
 
-        const total = cartTotal();
+        const totalC = cartTotalCentavos();
         const metodo = paymentMethod();
         const referencia = el.reference.value.trim() || null;
-        if (total <= 0) { fail('Agregue artículos a la venta.'); return; }
+        if (totalC <= 0) { fail('Agregue artículos a la venta.'); return; }
 
         const pagos = [];
         if (metodo === 'EFECTIVO') {
-            const cash = round2(Number(el.cash.value) || 0);
-            if (cash + 0.001 < total) { fail('El efectivo recibido no cubre el total.'); return; }
-            pagos.push({ formaPago: 'EFECTIVO', monto: cash, vueltoEntregado: round2(cash - total) });
+            const cashC = cashCentavos();
+            if (cashC < totalC) { fail('El efectivo recibido no cubre el total.'); return; }
+            pagos.push({ formaPago: 'EFECTIVO', monto: aUnidades(cashC), vueltoEntregado: aUnidades(cashC - totalC) });
         } else if (metodo === 'MIXTO') {
-            const cash = round2(Number(el.cash.value) || 0);
-            const resto = round2(Math.max(0, total - Math.min(cash, total)));
-            if (cash > 0) pagos.push({ formaPago: 'EFECTIVO', monto: cash, vueltoEntregado: round2(Math.max(0, cash - total)) });
-            if (resto > 0) pagos.push({ formaPago: el.mixedMethod.value, monto: resto, referenciaExterna: referencia });
+            const cashC = cashCentavos();
+            const restoC = Math.max(0, totalC - Math.min(cashC, totalC));
+            if (cashC > 0) pagos.push({ formaPago: 'EFECTIVO', monto: aUnidades(cashC), vueltoEntregado: aUnidades(Math.max(0, cashC - totalC)) });
+            if (restoC > 0) pagos.push({ formaPago: el.mixedMethod.value, monto: aUnidades(restoC), referenciaExterna: referencia });
             if (!pagos.length) { fail('Indique el efectivo o el importe a cobrar por transferencia.'); return; }
         } else {
-            pagos.push({ formaPago: metodo, monto: total, referenciaExterna: referencia });
+            pagos.push({ formaPago: metodo, monto: aUnidades(totalC), referenciaExterna: referencia });
         }
 
         setBusy(true);
@@ -607,7 +620,7 @@
             return {
                 productoId: l.productoId,
                 cantidad: l.cantidad,
-                precioUnitario: l.precio,
+                precioUnitario: aUnidades(l.precioCentavos),
                 descuentoPorcentaje: Number(l.descuento) || 0,
                 impuestoPorcentaje: 0
             };
@@ -663,7 +676,7 @@
             const procesada = await api('/sincronizacion/ventas/' + encodeURIComponent(state.config.dispositivoPosId) + '/' + encodeURIComponent(intento.key) + '/procesar', { method: 'POST' });
 
             if (procesada && procesada.estado === 'PROCESADO') {
-                printTicket(intento.venta, total, pagos);
+                printTicket(intento.venta, totalC, pagos);
                 resetSale();
                 await loadSession();
                 toast('success', 'Venta ' + intento.venta.serie + '-' + intento.venta.numeroFactura + ' registrada');
@@ -708,15 +721,15 @@
         renderCart();
     }
 
-    function printTicket(venta, total, pagos) {
+    function printTicket(venta, totalCentavos, pagos) {
         const cfg = state.config;
         const rows = state.cart.map(function (line) {
             const descuento = Number(line.descuento) || 0;
             return '<tr><td>' + esc(line.nombre) +
                    (descuento > 0 ? ' <small>(-' + descuento + '%)</small>' : '') + '</td>' +
                    '<td class="r">' + line.cantidad + '</td>' +
-                   '<td class="r">' + money(line.precio) + '</td>' +
-                   '<td class="r">' + money(lineImporte(line)) + '</td></tr>';
+                   '<td class="r">' + moneyC(line.precioCentavos) + '</td>' +
+                   '<td class="r">' + moneyC(lineImporteCentavos(line)) + '</td></tr>';
         }).join('');
 
         const pagosRows = pagos.map(function (p) {
@@ -748,7 +761,7 @@
             '<tbody>' + rows + '</tbody></table>' +
             '<div class="hr"></div>' +
             '<table>' +
-            '<tr class="tot"><td>TOTAL ' + esc(venta.moneda) + '</td><td class="r">' + money(total) + '</td></tr>' +
+            '<tr class="tot"><td>TOTAL ' + esc(venta.moneda) + '</td><td class="r">' + moneyC(totalCentavos) + '</td></tr>' +
             pagosRows +
             '</table>' +
             '<div class="hr"></div>' +
@@ -829,7 +842,7 @@
         const factura = returnState.invoice;
         if (!factura) { el.returnTotal.textContent = money(0); el.returnSubmit.disabled = true; return; }
 
-        let total = 0;
+        let totalC = 0;
         factura.lineas.forEach(function (linea) {
             const input = el.returnLines.querySelector('input[data-return="' + linea.facturaDetalleId + '"]');
             if (!input || input.disabled) return;
@@ -837,13 +850,13 @@
             const cantidad = Math.min(Math.max(Number(input.value) || 0, 0), maximo);
             if (cantidad <= 0) return;
             const proporcion = linea.cantidad > 0 ? cantidad / linea.cantidad : 0;
-            const neto = round2(linea.subtotalLinea * proporcion);
-            const impuesto = round2(neto * linea.impuestoPorcentaje / 100);
-            total += neto + impuesto;
+            const netoC = Math.round(Number(linea.subtotalLinea) * 100 * proporcion);
+            const impuestoC = Math.round(netoC * (Number(linea.impuestoPorcentaje) || 0) / 100);
+            totalC += netoC + impuestoC;
         });
 
-        el.returnTotal.textContent = money(round2(total));
-        el.returnSubmit.disabled = total <= 0 || state.busy;
+        el.returnTotal.textContent = moneyC(totalC);
+        el.returnSubmit.disabled = totalC <= 0 || state.busy;
     }
 
     async function submitReturn() {
@@ -1002,7 +1015,17 @@
     }
 
     function bindEvents() {
-        el.device.addEventListener('change', function () { selectDevice(el.device.value); });
+        el.device.addEventListener('change', async function () {
+            // Cambiar de terminal vacia el carrito: confirmar antes de perder la venta.
+            if (state.cart.length && !state.busy) {
+                const r = await Swal.fire({ icon: 'warning', title: 'Cambiar de terminal', text: 'Se descartará la venta actual. ¿Continuar?', showCancelButton: true, confirmButtonText: 'Cambiar', cancelButtonText: 'Cancelar' });
+                if (!r.isConfirmed) {
+                    el.device.value = state.config ? state.config.dispositivoPosId : '';
+                    return;
+                }
+            }
+            selectDevice(el.device.value);
+        });
         el.openShift.addEventListener('click', openShift);
         el.closeShift.addEventListener('click', closeShift);
         el.payments.addEventListener('change', function () {
@@ -1071,12 +1094,18 @@
                 if (descuento < 0) descuento = 0;
                 if (descuento > 100) { descuento = 100; toast('warning', 'El descuento máximo es 100%'); }
                 line.descuento = descuento;
-                renderCart();
+                // Actualizacion puntual de la fila: reconstruir el carrito perderia el foco del campo.
+                const fila = input.closest('tr');
+                const celda = fila && fila.querySelector('td.text-end.fw-bold');
+                if (celda) celda.textContent = moneyC(lineImporteCentavos(line));
+                el.total.textContent = moneyC(cartTotalCentavos());
+                updateChange();
                 return;
             }
 
             if (input.dataset.action !== 'qty') return;
-            let value = Math.floor(Number(input.value) || 0);
+            // Cantidad con hasta 3 decimales (productos a granel): sin redondear a entero.
+            let value = Math.round((Number(input.value) || 0) * 1000) / 1000;
             if (value <= 0) { state.cart.splice(index, 1); renderCart(); return; }
             if (value > line.stock) { value = line.stock; toast('warning', 'Existencia insuficiente'); }
             line.cantidad = value;
@@ -1117,5 +1146,10 @@
         } catch (e) {
             fail(e.message);
         }
+        // El contador de pendientes se refresca solo: el worker del servidor puede
+        // procesar (o dejar en ERROR) ventas sin que esta pagina se entere.
+        setInterval(function () {
+            if (state.config && !document.hidden) loadPendingCount();
+        }, 30000);
     })();
 })();

@@ -3,20 +3,6 @@
     overflow-y: auto;
 }
 
-.pos-result-item {
-    cursor: pointer;
-}
-
-.pos-result-item:hover,
-.pos-result-item:focus {
-    background: rgba(var(--bs-primary-rgb), .06);
-}
-
-.pos-result-item.sin-stock {
-    opacity: .55;
-    cursor: not-allowed;
-}
-
 .pos-cart-wrap {
     max-height: 42vh;
     overflow-y: auto;
