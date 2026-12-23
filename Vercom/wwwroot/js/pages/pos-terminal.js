@@ -23,7 +23,10 @@
         categories: [],
         selectedCategory: null,
         favorites: (function () { try { return new Set(JSON.parse(localStorage.getItem('posFavorites') || '[]')); } catch (e) { return new Set(); } })(),
-        allProducts: []
+        // Productos devueltos por la ultima consulta (categoria y/o busqueda en el
+        // servidor); sin categoria ni busqueda no se descarga el almacen completo.
+        products: [],
+        searchApplied: ''
     };
 
     const el = {
@@ -175,7 +178,8 @@
         renderCart();
         el.search.value = '';
         el.results.innerHTML = '';
-        state.allProducts = [];
+        state.products = [];
+        state.searchApplied = '';
         state.selectedCategory = null;
 
         try {
@@ -188,7 +192,7 @@
 
         await loadSession();
         await loadCategories();
-        await loadProducts();
+        // Sin carga inicial de productos: la rejilla espera categoria o busqueda (2+).
         el.search.focus();
     }
 
@@ -230,16 +234,27 @@
 
     async function loadProducts() {
         if (!state.config) return;
-        const params = ['almacenId=' + encodeURIComponent(state.config.almacenId)];
-        if (state.selectedCategory && state.selectedCategory !== '__fav__') {
-            params.push('familiaId=' + encodeURIComponent(state.selectedCategory));
+        const q = (el.search.value || '').trim();
+        const esFav = state.selectedCategory === '__fav__';
+        const categoria = (!esFav && state.selectedCategory) ? state.selectedCategory : null;
+
+        // Sin categoria ni busqueda no se descarga el almacen completo al arrancar.
+        if (!categoria && !esFav && q.length < 2) {
+            state.products = [];
+            state.searchApplied = '';
+            renderResults();
+            return;
         }
-        // search handled client-side; only fetch filtered by category
+
+        const params = ['almacenId=' + encodeURIComponent(state.config.almacenId)];
+        if (categoria) params.push('familiaId=' + encodeURIComponent(categoria));
+        if (q.length >= 2) params.push('search=' + encodeURIComponent(q));
+        state.searchApplied = q.length >= 2 ? q : '';
         try {
             const items = await api('/catalogo/productos?' + params.join('&'));
-            state.allProducts = Array.isArray(items) ? items : [];
+            state.products = Array.isArray(items) ? items : [];
         } catch (e) {
-            state.allProducts = [];
+            state.products = [];
             toast('warning', 'No se pudo cargar el catálogo');
         }
         renderResults();
@@ -372,7 +387,10 @@
 
     function onSearch() {
         if (!state.config) return;
-        renderResults();
+        const q = (el.search.value || '').trim();
+        if (q.length >= 2) { loadProducts(); return; }
+        // Al borrar la busqueda se vuelve a la lista base (categoria o ayuda).
+        if (state.searchApplied) loadProducts();
     }
 
     function addToCart(product) {
@@ -403,19 +421,13 @@
 
     function renderResults() {
         el.results.innerHTML = '';
-        const q = (el.search.value || '').trim().toLowerCase();
-        let items = state.allProducts || [];
+        const q = (el.search.value || '').trim();
+        let items = state.products || [];
 
+        // Favoritos se filtran en cliente sobre lo cargado (el endpoint no filtra por
+        // ids); la busqueda por texto ya la hizo el servidor en loadProducts.
         if (state.selectedCategory === '__fav__') {
             items = items.filter(function (p) { return state.favorites.has(p.id); });
-        }
-
-        if (q.length >= 2) {
-            items = items.filter(function (p) {
-                return (p.nombre || '').toLowerCase().indexOf(q) >= 0 ||
-                    (p.codigo || '').toLowerCase().indexOf(q) >= 0 ||
-                    (p.codigoBarras || '').toLowerCase().indexOf(q) >= 0;
-            });
         }
 
         items = items.slice().sort(function (a, b) {
@@ -426,7 +438,7 @@
         });
 
         if (!items.length) {
-            el.hint.textContent = q.length >= 2 ? 'Sin coincidencias.' : (state.allProducts.length ? 'Sin productos en esta categoria.' : 'Seleccione una categoria o escriba para buscar.');
+            el.hint.textContent = q.length >= 2 ? 'Sin coincidencias.' : (state.selectedCategory ? 'Sin productos en esta categoria.' : 'Seleccione una categoria o escriba al menos 2 caracteres para buscar.');
             el.hint.classList.remove('d-none');
             return;
         }
@@ -1044,7 +1056,7 @@
         el.returnSubmit.addEventListener('click', submitReturn);
         el.clearSearch.addEventListener('click', function () {
             el.search.value = '';
-            renderResults();
+            loadProducts();
             el.search.focus();
         });
 
@@ -1119,7 +1131,7 @@
             if (e.key === 'F2') { e.preventDefault(); el.search.focus(); el.search.select(); }
             if (e.key === 'Escape' && document.activeElement === el.search) {
                 el.search.value = '';
-                el.results.innerHTML = '';
+                loadProducts();
             }
         });
     }

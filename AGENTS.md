@@ -575,6 +575,12 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - Verificado: ejecucion del JS en Edge headless sin errores de sintaxis, `PosTerminalWebTests`+`PosDispositivoGuardTests` 13 PASS, e imagen `vercom-erp:2.1.5` desplegada (healthy; el JS servido contiene la logica de centavos). Sin cambios de servidor. Pendiente de humo visual en navegador por el usuario (fraccion de cantidad y foco del descuento).
 - Queda en la lista de la revision: catalogo completo sin paginar al arrancar, favoritos por navegador y no por usuario, paridad de inventario/QR con Android.
 
+## Terminal web POS: busqueda en servidor y sin catalogo completo al arrancar (2026-12-23; imagen 2.1.6)
+
+- El terminal ya no descarga todo el almacen al abrir: sin categoria ni busqueda muestra la ayuda; al elegir categoria pide solo esa familia, y con 2+ caracteres busca en el servidor (`GET /catalogo/productos?search=`, que ya existia y filtra codigo/barras/nombre). Borrar la busqueda (boton, Escape o bajar de 2 caracteres) vuelve a la lista base. Favoritos sigue filtrando en cliente sobre lo cargado (el endpoint no filtra por ids; solo descarga todo si el cajero abre Favoritos).
+- Verificado: ejecucion del JS en Edge headless sin errores de sintaxis, `PosTerminalWebTests` 9 PASS, smoke por API de la busqueda (`search=Agua` y `search=P-004` devuelven P-004) e imagen `vercom-erp:2.1.6` desplegada (healthy; el JS servido contiene `searchApplied`). Sin cambios de servidor.
+- Queda en la lista: favoritos por navegador y no por usuario, paridad de inventario/QR con Android.
+
 ## PR #1 cerrado (2026-12-22)
 
 - El PR `develop -> master` llevaba abierto con `develop` 73 commits detras de master y solo 1 propio (`2d9bfa0`, chore que elimina artefactos HTTP ya ausentes en master), y sin checks porque el workflow `ci.yml` llego en master tras la divergencia y no existia en el head.
