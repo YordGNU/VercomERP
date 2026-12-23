@@ -445,6 +445,71 @@
         renderCart();
     }
 
+    // Entrada/merma de inventario desde la tarjeta del producto (mismo endpoint P0.4
+    // que usa Android): aplica a la existencia del servidor al instante.
+    async function registrarMovimientoInventario(producto, tipo) {
+        if (!state.config || state.busy) return;
+        const esEntrada = tipo === 'ENTRADA';
+        const result = await Swal.fire({
+            title: (esEntrada ? 'Entrada' : 'Merma') + ' de inventario',
+            html: '<div class="text-start">' +
+                '<label class="form-label small text-uppercase fw-bold">Producto</label>' +
+                '<div class="mb-2 fw-bold">' + esc(producto.nombre) + ' <span class="text-muted fw-normal">(' + esc(producto.codigo) + ')</span></div>' +
+                '<label class="form-label small text-uppercase fw-bold" for="posInvQty">Cantidad</label>' +
+                '<input id="posInvQty" type="number" class="form-control" min="0" step="0.001" value="1">' +
+                (esEntrada ? '<label class="form-label small text-uppercase fw-bold mt-2" for="posInvCosto">Costo unitario (opcional)</label><input id="posInvCosto" type="number" class="form-control" min="0" step="0.01" placeholder="0.00">' : '') +
+                '<label class="form-label small text-uppercase fw-bold mt-2" for="posInvNota">Nota ' + (esEntrada ? '(opcional)' : '(motivo, opcional)') + '</label>' +
+                '<input id="posInvNota" type="text" class="form-control" maxlength="200" placeholder="' + (esEntrada ? 'Referencia de la entrada' : 'Motivo de la merma') + '">' +
+                '</div>',
+            showCancelButton: true,
+            confirmButtonText: esEntrada ? 'Registrar entrada' : 'Registrar merma',
+            cancelButtonText: 'Cancelar',
+            focusConfirm: false,
+            preConfirm: function () {
+                const cantidad = Number(document.getElementById('posInvQty').value) || 0;
+                if (cantidad <= 0) { Swal.showValidationMessage('Indique una cantidad mayor que cero.'); return false; }
+                const costoRaw = esEntrada ? document.getElementById('posInvCosto').value : '';
+                const costo = costoRaw === '' ? null : Number(costoRaw);
+                if (costo !== null && (!isFinite(costo) || costo < 0)) { Swal.showValidationMessage('El costo unitario no puede ser negativo.'); return false; }
+                return { cantidad: Math.round(cantidad * 1000) / 1000, costo: costo, nota: document.getElementById('posInvNota').value.trim() || null };
+            }
+        });
+        if (!result.isConfirmed) return;
+
+        const datos = result.value;
+        state.busy = true;
+        updateCheckout();
+        try {
+            const mov = await api('/inventario/movimientos', {
+                method: 'POST',
+                body: JSON.stringify({
+                    uuidLocal: newIdempotencyKey(),
+                    dispositivoPosId: state.config.dispositivoPosId,
+                    tipo: tipo,
+                    productoId: producto.id,
+                    cantidad: datos.cantidad,
+                    almacenId: state.config.almacenId,
+                    costoUnitario: esEntrada ? datos.costo : null,
+                    nota: datos.nota,
+                    fecha: new Date().toISOString()
+                })
+            });
+            toast('success', (esEntrada ? 'Entrada' : 'Merma') + ' registrada ' + (mov.numeroDocumento || ''));
+            await loadProducts();
+            // El tope de cantidad del carrito sigue la foto nueva de existencias.
+            state.cart.forEach(function (l) {
+                const fresco = (state.products || []).find(function (p) { return p.id === l.productoId; });
+                if (fresco) l.stock = Number(fresco.stock) || 0;
+            });
+            renderCart();
+        } catch (e) {
+            fail(e.message);
+        } finally {
+            state.busy = false;
+            updateCheckout();
+        }
+    }
+
     function renderResults() {
         el.results.innerHTML = '';
         const q = (el.search.value || '').trim();
@@ -494,6 +559,11 @@
                     '</div>' +
                     (sinStock ? '<small class="text-danger d-block mt-1">Sin existencia</small>' : '') +
                     '<button type="button" class="btn btn-sm btn-primary w-100 mt-2 pos-add-btn">+ Agregar</button>' +
+                    (puede('gestionar_inventario') ?
+                        '<div class="d-flex gap-1 mt-1">' +
+                        '<button type="button" class="btn btn-sm btn-outline-success flex-fill pos-inv-btn" data-tipo="ENTRADA" title="Registrar entrada de inventario">Entrada</button>' +
+                        '<button type="button" class="btn btn-sm btn-outline-danger flex-fill pos-inv-btn" data-tipo="MERMA" title="Registrar merma">Merma</button>' +
+                        '</div>' : '') +
                 '</div>';
             const addBtn = card.querySelector('.pos-add-btn');
             if (addBtn) {
@@ -506,10 +576,16 @@
                     });
                 }
             }
+            card.querySelectorAll('.pos-inv-btn').forEach(function (btn) {
+                btn.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    registrarMovimientoInventario(p, btn.dataset.tipo);
+                });
+            });
             if (!(sinStock || precio == null || !(precio > 0))) {
                 card.style.cursor = 'pointer';
                 card.addEventListener('click', function (e) {
-                    if (e.target.closest('.pos-fav-btn') || e.target.closest('.pos-add-btn')) return;
+                    if (e.target.closest('.pos-fav-btn') || e.target.closest('.pos-add-btn') || e.target.closest('.pos-inv-btn')) return;
                     addToCart(p);
                 });
             }

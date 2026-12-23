@@ -587,6 +587,12 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - Verificado: ejecucion del JS en Edge headless sin errores de sintaxis, `PosTerminalWebTests` 9 PASS e imagen `vercom-erp:2.1.7` desplegada (healthy; el JS servido contiene `posFavorites:`). Sin cambios de servidor.
 - Queda en la lista: paridad de inventario/QR con Android.
 
+## Terminal web POS: entrada/merma desde la tarjeta (2026-12-23; imagen 2.1.8)
+
+- Paridad parcial de inventario con Android: con permiso `gestionar_inventario` (o rol MASTER/ADMINISTRADOR) cada tarjeta de producto muestra botones **Entrada** y **Merma**. Abren un formulario (cantidad con hasta 3 decimales, costo unitario opcional solo en entrada, nota/motivo) y registran con `POST /api/pos/inventario/movimientos` (P0.4, idempotente por UUID local, canal POS) contra el almacen del dispositivo. Al aplicar, el catalogo se recarga y el tope de cantidad de las lineas del carrito se actualiza con la existencia nueva; los rechazos del servidor (p. ej. stock insuficiente) se muestran con su motivo.
+- Verificado: ejecucion del JS en Edge headless sin errores de sintaxis, `PosTerminalWebTests`+`PosInventarioP04Tests` 13 PASS, smoke por API en la VM (entrada 1 + merma 1 sobre P-004, stock neto sin cambio) e imagen `vercom-erp:2.1.8` desplegada (healthy; el JS servido contiene `registrarMovimientoInventario`). Sin cambios de servidor.
+- Queda en la lista: QR de pago en la web y devolucion a almacen como tipo separado (hoy la salida manual es Merma); alta/edicion de productos sigue siendo de Android/ERP.
+
 ## PR #1 cerrado (2026-12-22)
 
 - El PR `develop -> master` llevaba abierto con `develop` 73 commits detras de master y solo 1 propio (`2d9bfa0`, chore que elimina artefactos HTTP ya ausentes en master), y sin checks porque el workflow `ci.yml` llego en master tras la divergencia y no existia en el head.
