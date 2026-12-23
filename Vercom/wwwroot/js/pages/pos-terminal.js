@@ -15,6 +15,9 @@
         config: null,
         session: null,
         cart: [],
+        // Intento de cobro ya recibido por el servidor (clave + venta): si /procesar
+        // falla, el reintento reutiliza la misma clave en vez de crear otra venta.
+        pendingCheckout: null,
         busy: false,
         searchSeq: 0,
         categories: [],
@@ -119,7 +122,7 @@
         }
 
         if (!res.ok) {
-            const message = (data && (data.message || data.title)) || (typeof data === 'string' ? data : '') || ('Error HTTP ' + res.status);
+            const message = (data && (data.message || data.title || data.mensajeError || data.error)) || (typeof data === 'string' ? data : '') || ('Error HTTP ' + res.status);
             const err = new Error(message);
             err.status = res.status;
             throw err;
@@ -161,6 +164,7 @@
     async function selectDevice(id) {
         if (!id) return;
         el.device.value = id;
+        state.pendingCheckout = null;
         state.cart = [];
         renderCart();
         el.search.value = '';
@@ -609,60 +613,94 @@
             };
         });
 
-        try {
-            const siguiente = await api('/ventas/siguiente-numero?dispositivoPosId=' + encodeURIComponent(state.config.dispositivoPosId) + '&serie=' + encodeURIComponent(serie()));
-            const fecha = new Date().toISOString();
-            const venta = {
-                entidadId: state.config.entidadId,
-                sucursalId: state.config.sucursalId,
-                clienteId: state.config.clienteConsumidorFinalId,
-                almacenId: state.config.almacenId,
-                tipoMovimientoId: state.config.tipoMovimientoVenta,
-                numeroFactura: siguiente.numeroFactura,
-                serie: serie(),
-                fecha: fecha,
-                moneda: state.config.monedaBase || 'CUP',
-                lineas: lineas,
-                pagos: pagos
-            };
+        // Huella del intento: si el carrito o el pago cambian tras un fallo al recibir,
+        // el intento guardado ya no sirve y se descarta (clave y numero nuevos).
+        const fingerprint = JSON.stringify({ lineas: lineas, pagos: pagos });
+        if (state.pendingCheckout && state.pendingCheckout.fingerprint !== fingerprint) {
+            state.pendingCheckout = null;
+        }
 
-            const key = newIdempotencyKey();
+        let recibida = false;
+        try {
+            if (!state.pendingCheckout) {
+                const siguiente = await api('/ventas/siguiente-numero?dispositivoPosId=' + encodeURIComponent(state.config.dispositivoPosId) + '&serie=' + encodeURIComponent(serie()));
+                const fecha = new Date().toISOString();
+                state.pendingCheckout = {
+                    key: newIdempotencyKey(),
+                    fechaVentaLocal: fecha,
+                    fingerprint: fingerprint,
+                    venta: {
+                        entidadId: state.config.entidadId,
+                        sucursalId: state.config.sucursalId,
+                        clienteId: state.config.clienteConsumidorFinalId,
+                        almacenId: state.config.almacenId,
+                        tipoMovimientoId: state.config.tipoMovimientoVenta,
+                        numeroFactura: siguiente.numeroFactura,
+                        serie: serie(),
+                        fecha: fecha,
+                        moneda: state.config.monedaBase || 'CUP',
+                        lineas: lineas,
+                        pagos: pagos
+                    }
+                };
+            }
+            const intento = state.pendingCheckout;
+
+            // Idempotente en el servidor: reenviar con la misma clave devuelve la venta
+            // ya recibida sin duplicarla, y aqui no se pide otro numero de factura.
             await api('/sincronizacion/ventas', {
                 method: 'POST',
                 body: JSON.stringify({
                     dispositivoPosId: state.config.dispositivoPosId,
                     sesionCajaPosId: state.session.id,
-                    idempotencyKey: key,
-                    fechaVentaLocal: fecha,
-                    venta: venta
+                    idempotencyKey: intento.key,
+                    fechaVentaLocal: intento.fechaVentaLocal,
+                    venta: intento.venta
                 })
             });
+            recibida = true;
 
-            const procesada = await api('/sincronizacion/ventas/' + encodeURIComponent(state.config.dispositivoPosId) + '/' + encodeURIComponent(key) + '/procesar', { method: 'POST' });
+            const procesada = await api('/sincronizacion/ventas/' + encodeURIComponent(state.config.dispositivoPosId) + '/' + encodeURIComponent(intento.key) + '/procesar', { method: 'POST' });
 
             if (procesada && procesada.estado === 'PROCESADO') {
-                printTicket(venta, total, pagos);
+                printTicket(intento.venta, total, pagos);
                 resetSale();
                 await loadSession();
-                toast('success', 'Venta ' + venta.serie + '-' + venta.numeroFactura + ' registrada');
+                toast('success', 'Venta ' + intento.venta.serie + '-' + intento.venta.numeroFactura + ' registrada');
                 loadPendingCount();
             } else {
-                Swal.fire({
-                    icon: 'warning',
-                    title: 'Venta en cola',
-                    html: 'La venta quedó registrada y se procesará en segundo plano.<br><small class="text-muted">' + esc((procesada && procesada.mensajeError) || '') + '</small>'
-                });
-                resetSale();
-                await loadSession();
+                await ventaEnCola((procesada && procesada.mensajeError) || '');
             }
         } catch (e) {
-            fail(e.message);
+            // Si la venta ya llego al servidor, el fallo es de /procesar: queda en cola
+            // (worker o panel de pendientes) y NO se reenvia como venta nueva. Si ni
+            // siquiera se confirmo la recepcion, el carrito queda intacto y el intento
+            // guardado reutiliza la misma clave al volver a cobrar.
+            if (recibida) {
+                await ventaEnCola(e.message);
+            } else {
+                fail(e.message);
+            }
         } finally {
             setBusy(false);
         }
     }
 
+    // La venta ya esta recibida por el servidor y seguira su curso (worker o panel de
+    // pendientes): se avisa con el motivo, se vacia el carrito y se olvida el intento.
+    async function ventaEnCola(motivo) {
+        Swal.fire({
+            icon: 'warning',
+            title: 'Venta en cola',
+            html: 'La venta quedó registrada y se procesará en segundo plano.<br><small class="text-muted">' + esc(motivo || '') + '</small>'
+        });
+        resetSale();
+        await loadSession();
+        loadPendingCount();
+    }
+
     function resetSale() {
+        state.pendingCheckout = null;
         state.cart = [];
         el.cash.value = '';
         el.reference.value = '';
