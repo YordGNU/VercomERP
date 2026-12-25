@@ -595,6 +595,14 @@ Primera venta POS desde el APK de release del telefono facturada por el backend,
 - Desplegado como `vercom-erp:2.1.9` (healthy) y validado por API en la VM: sin parametros, QR Transfermovil = 400 indicando `POS_TARJETA_TRANSFERMOVIL`; con parametros de prueba insertados, QR = 200 con `texto` espejo de Android e `imagenPng` base64; parametros de prueba retirados al terminar.
 - Con esto la revision del terminal web queda cerrada (idempotencia, centavos, fracciones, busqueda, favoritos, inventario y QR). Pendiente solo el humo visual en navegador de los ultimos cambios (QR y devolucion a almacen).
 
+## Fase 0 del plan de salida: respaldo probado y runbook (2026-12-25)
+
+- **Respaldo de emergencia** de la VM 2.1.10: `vercomemergencia-20261225-1420.bak` (5.7 MB) en `/opt/vercom/backups/` y copia fuera de la VM en `C:\Users\Usuario\.vercom\backups\` (SHA-256 `6C532114...99099` coincidente VM↔PC), mas `config-20261225.tar.gz`. Detalle: el contenedor SQL (usuario no-root) no escribe en `/var/opt/mssql/backup` ni crea rutas nuevas; el script escribe en `/var/opt/mssql/data/` y copia con `docker cp`. Al restaurar hay que `chown mssql:mssql` el `.bak` copiado.
+- **Cron diario** en la VM: `0 3 * * * /opt/vercom/scripts/vmbackup.sh` (retencion 14 dias, log en `backups/backup.log`). La version del repo (`Vercom/scripts/vmbackup.sh`, commit `2d1c7f5`) lee la clave de `/opt/vercom/.env`, sin literal.
+- **Restauracion probada** en contenedor desechable `vercom-restore-test` (puerto 11433): RESTORE OK y conteos identicos a produccion (640 facturas POS, 6 productos); contenedor eliminado al terminar.
+- **Runbook** en `Vercom/Docs/RUNBOOK.md`: VM caida (Proxmox `pct start 105`), reinicio de la app, respaldos, restauracion ante desastre, secretos, respuesta POS y la nota del certificado anclado en el APK.
+- Pendiente de la Fase 0: rotar la clave de `sa` (debil y repetida en archivos) y la de `master`; requiere recrear `vercom-db`/`vercom-app` y se hace con ventana de mantenimiento. El plan completo quedo en `Vercom/Docs/PLAN-SALIDA-ENERO-2027.md` (commit `93780e0`).
+
 ## Terminal web POS: el cobro llamaba una ruta inexistente (2026-12-25; imagen 2.1.10)
 
 - **Defecto encontrado en el humo visual con Playwright/Edge** (primer uso real del terminal web en navegador): `checkout()` pedia el numero en `GET /ventas/siguiente-numero`, pero la ruta real es `GET /sincronizacion/siguiente-numero` (controlador con `[Route("api/pos/sincronizacion")]`). El 404 sin cuerpo llegaba como "Error HTTP 404": **el cobro web nunca pudo completarse**. Una linea: se corrige la ruta en `pos-terminal.js`.

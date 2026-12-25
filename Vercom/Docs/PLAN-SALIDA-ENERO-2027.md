@@ -36,6 +36,17 @@ defecto visual no detiene la operación y sí consume el tiempo más escaso.
 **Cierre:** existe un respaldo de hoy restaurado con éxito en un contenedor
 efímero y el runbook está en el repo.
 
+> **Estado (2026-12-25):** ✅ respaldo de emergencia creado y copiado fuera de
+> la VM (PC, SHA-256 coincidente), ✅ cron diario 03:00 con retención de 14
+> días, ✅ **restauración probada** en contenedor desechable (conteos
+> idénticos a producción: 640 facturas POS, 6 productos), ✅ runbook en el
+> repo. Detalle de implementación: el contenedor de SQL no puede escribir en
+> `/var/opt/mssql/backup` ni rutas nuevas (usuario no-root); el script escribe
+> en `/var/opt/mssql/data/` y copia con `docker cp` a `/opt/vercom/backups/`;
+> al restaurar hay que dar dueño `mssql:mssql` al `.bak` copiado. Pendiente
+> solo la rotación de claves (clave de `sa` y de `master`), que recrea
+> contenedores y se programa con ventana de mantenimiento.
+
 ## 3. Fase 1 — Datos de producción (BD limpia) · 2–4 días
 
 **Objetivo:** operar sobre datos reales, no sobre la demo.
