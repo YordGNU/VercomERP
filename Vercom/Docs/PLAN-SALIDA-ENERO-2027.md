@@ -86,6 +86,18 @@ efímero y el runbook está en el repo.
 **Cierre:** BD de producción con conteos firmados por el responsable y un
 turno POS real de prueba (apertura→venta→cierre) cuadrado contra el arqueo.
 
+> **Avanzo (2026-12-25):** ✅ maestras reales migradas desde la copia local
+> (SQL Server de este PC) a la VM con `bcp` nativo y verificación fila a fila:
+> entidad (actualizada in-place con razón social/NIT reales, misma PK
+> semilla), 22 sucursales, 14 almacenes, 51 cargos, 67 empleados, 115
+> clientes, 53 proveedores, 51 contratos y unidades fusionadas por código
+> (28; la semilla manda en los ids que ya existían). La estructura demo
+> (facturas, asientos, sesiones de prueba) quedó intacta: la migración fue
+> solo de maestras, sin borrar nada referenciado. Pendiente de esta fase:
+> plan de cuentas (0 en la copia local), catálogo con precios (0), inventario
+> inicial contado (0), caja/dispositivo/bloques en cero y usuarios reales con
+> roles — ninguno de esos datos existe aún en origen; hay que crearlos.
+
 ## 4. Fase 2 — Endurecimiento backend (lo que falta del lado servidor) · 3–6 días
 
 1. **Cobertura donde duele:** el CI actual omite los `DbFact` sin SQL Server.
