@@ -47,6 +47,24 @@ efímero y el runbook está en el repo.
 > solo la rotación de claves (clave de `sa` y de `master`), que recrea
 > contenedores y se programa con ventana de mantenimiento.
 
+> **Actualización (2026-12-25):** ✅ rotación de claves ejecutada y verificada
+> (login POS con la clave nueva = 200, con la vieja = 401; servicio `healthy`).
+> Incidente durante el proceso, resuelto con el respaldo probado: la primera
+> `ALTER LOGIN` no llegó a ejecutarse antes de recrear los contenedores con el
+> `.env` ya nuevo, y el volumen quedó con una clave de `sa` que ningún valor
+> conocido reproducía (las claves con `$`/`!` además se degradan al pasar por
+> la interpolación de compose y la expansión de historial de bash). Se
+> recuperó restaurando el respaldo verificado en un volumen nuevo
+> (`vercom_recovery-data`, declarado en el compose de la VM) y alineando la
+> clave mediante `ALTER LOGIN` verificado antes de recrear. Claves nuevas
+> fuera del repo en `C:\Users\Usuario\.vercom\rotacion-20261225-claves.txt`;
+> `.env` previo respaldado en la VM (`.env.bak-pre-rotacion`). **Lecciones:**
+> (1) rotar siempre en este orden: `ALTER LOGIN` primero, verificar login,
+> `.env` después, recrear al final; (2) las claves de servicio no deben llevar
+> `$` ni `!` sin escapar en compose/bash; (3) el volumen anterior
+> (`vercom-mssql-data`) queda huérfano en la VM: no borrar hasta confirmar
+> unos días de operación estable.
+
 ## 3. Fase 1 — Datos de producción (BD limpia) · 2–4 días
 
 **Objetivo:** operar sobre datos reales, no sobre la demo.
