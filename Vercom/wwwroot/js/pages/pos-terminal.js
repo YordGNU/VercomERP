@@ -781,7 +781,7 @@
         let recibida = false;
         try {
             if (!state.pendingCheckout) {
-                const siguiente = await api('/ventas/siguiente-numero?dispositivoPosId=' + encodeURIComponent(state.config.dispositivoPosId) + '&serie=' + encodeURIComponent(serie()));
+                const siguiente = await api('/sincronizacion/siguiente-numero?dispositivoPosId=' + encodeURIComponent(state.config.dispositivoPosId) + '&serie=' + encodeURIComponent(serie()));
                 const fecha = new Date().toISOString();
                 state.pendingCheckout = {
                     key: newIdempotencyKey(),
