@@ -9,6 +9,7 @@ SA_PASS=$(grep -E '^MSSQL_SA_PASSWORD=' "$ENV_FILE" | tail -1 | cut -d= -f2-)
 if [ -z "$SA_PASS" ]; then echo "sin MSSQL_SA_PASSWORD en $ENV_FILE" >&2; exit 1; fi
 
 SQL() { docker exec vercom-db /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SA_PASS" -C -d VercomERP "$@"; }
+# Nota: bcp contra esta instancia lleva siempre -u (certificado autofirmado).
 
 mkdir -p /opt/vercom/backups
 FECHA=$(date +%Y%m%d-%H%M)
