@@ -511,7 +511,7 @@
                 else
                 {
                     <div class="text-center py-5 text-muted small">
-                        <i class="ti ti-users-off fs-32 d-block mb-2 opacity-50"></i>
+                        <i class="ti ti-user-off fs-32 d-block mb-2 opacity-50"></i>
                         Sin clientes con ventas este mes.
                     </div>
                 }
@@ -1013,7 +1013,7 @@
                 const i = posBtn.querySelector('i');
                 const cls = i?.className || '';
                 posBtn.disabled = true;
-                if (i) i.className = 'ti ti-loader-2 ti-spin';
+                if (i) i.className = 'ti ti-loader-2 ti-spin-slow';
                 try {
                     const res = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
                     if (res.ok) {

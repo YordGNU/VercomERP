@@ -60,6 +60,29 @@ y contraste de badges dependiente solo del color.
 | H4 | CSS/JS huérfano/duplicado | layout + wwwroot | Retirar `login.style.css`, deduplicar SweetAlert2, revisar `animate/logoanimate` |
 | H6 | aria en botones icono | toolbars | `aria-label` en acciones de tabla/toolbars principales |
 
+## Correcciones aplicadas (Fase 4, imagen 2.1.12)
+
+- **H1 (tablas):** regla global en `ux.css` —`.content-page table.table`
+  se muestra como bloque con `overflow-x:auto` y sus secciones como
+  `display:table; width:100%`—, de modo que las 62 vistas sin
+  `.table-responsive` ya no desbordan la página: la tabla scrollea sola.
+  DataTables no se ve afectado (monta su propio contenedor).
+- **H2 (iconos):** `ti-file-contract`→`ti-file-certificate`,
+  `ti-users-off`→`ti-user-off`; sin iconos inventados. El «spin» se
+  implementó como clase propia `.ti-spin-slow` en `ux.css` (Tabler no
+  trae `ti-spin`). `ti-title`/`ti-entidad`/`ti-empresa` resultaron ser
+  falsos positivos de la regex inicial (eran `noti-title` y textos).
+- **H3 (anchos):** `max-width: min(Xpx, vw/100%)` en Feedback,
+  Importación, Notificación, nómina e informes financieros.
+- **H4:** SweetAlert2 ya no se carga dos veces en `_Layout` (quedó el
+  script del pie con el CSS de fixes). `login.style.css` sigue sin
+  referenciarse: queda retirar el archivo en una limpieza posterior.
+- Verificado: compilación en verde, imagen `vercom-erp:2.1.12` healthy y
+  el CSS nuevo servido (200). La medición visual en navegador quedó
+  pendiente en este PC porque Kaspersky intercepta el dominio por el
+  certificado autofirmado (antes sí se midió el login: iconos OK y sin
+  desborde a 390 px tras la unificación de auth).
+
 ## Verificación de la Fase 4
 Mismo recorrido Playwright (1920/390) sobre los módulos críticos
 (Dashboard, Comercial, Inventario, POS, Caja, Empleado, Producto):

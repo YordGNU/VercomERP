@@ -10,6 +10,32 @@
     --ux-faint: var(--theme-gray-500);
 }
 
+/* Giro suave para spinners de icono (Tabler no trae ti-spin):
+   lo usan el Dashboard y cualquier estado "cargando" con icono. */
+@keyframes ti-spin-slow {
+    to { transform: rotate(360deg); }
+}
+
+.ti-spin-slow {
+    animation: ti-spin-slow 1.1s linear infinite;
+}
+
+/* Tablas de datos: scroll horizontal propio en pantallas estrechas,
+   aunque la vista no las envuelva en .table-responsive (Fase 4 UI).
+   No compite con DataTables (esos montan su propio contenedor .dt-). */
+.content-page table.table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.content-page table.table > thead,
+.content-page table.table > tbody,
+.content-page table.table > tfoot {
+    display: table;
+    width: 100%;
+}
+
 .ux-tone-primary { --ux-tone: var(--theme-primary); --ux-tone-rgb: var(--theme-primary-rgb); }
 .ux-tone-secondary { --ux-tone: var(--theme-secondary); --ux-tone-rgb: var(--theme-secondary-rgb); }
 .ux-tone-success { --ux-tone: var(--theme-success); --ux-tone-rgb: var(--theme-success-rgb); }

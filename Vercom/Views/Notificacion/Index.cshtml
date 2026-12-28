@@ -60,7 +60,7 @@
                     <tr class="@(item.Leida ? "text-muted" : "fw-semibold")">
                         <td class="small">@item.CreadoEn.ToString("dd/MM/yyyy HH:mm")</td>
                         <td>@item.Titulo</td>
-                        <td style="max-width: 420px;"><p class="mb-0 text-truncate" title="@item.Mensaje">@item.Mensaje</p></td>
+                        <td style="min-width: 0; max-width: min(420px, 60vw);"><p class="mb-0 text-truncate" title="@item.Mensaje">@item.Mensaje</p></td>
                         <td><span class="badge @badge"><i class="ti @(item.Tipo == "success" ? "ti-circle-check" : item.Tipo == "danger" ? "ti-alert-triangle" : item.Tipo == "warning" ? "ti-alert-triangle" : "ti-info-circle") me-1"></i>@item.Tipo</span></td>
                         <td>
                             @if (item.Leida)

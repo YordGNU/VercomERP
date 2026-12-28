@@ -77,7 +77,7 @@
 
             @if (Model.Resultados != null)
             {
-                <div class="mx-auto" style="max-width: 800px;">
+                <div class="mx-auto" style="max-width: min(800px, 100%);">
                     <h6 class="fw-bold text-dark text-uppercase border-bottom border-2 border-dark pb-2 mb-4 text-center">CUENTA DE RESULTADOS (PÉRDIDAS Y GANANCIAS)</h6>
 
                     @foreach (var acc in Model.Resultados.OrderBy(a => a.Codigo))
